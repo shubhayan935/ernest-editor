@@ -207,8 +207,8 @@ private func documentTab(_ content: [[String: Any]]) -> [String: Any] {
     #expect(link.bodyDirty)
     #expect(link.hasTitleConflict(remoteTitle: remote.title, revision: "v2"))
     try library.save(renamed, markdown: remote.markdown, previous: "Local edit\n", sidecars: [:])
-    link.recordPull(from: remote, revision: "v2")
-    try library.setGoogleLink(renamed, link, adoptingTitle: remote.title)
+    let adoptedTitle = link.recordPull(from: remote, revision: "v2")
+    try library.setGoogleLink(renamed, link, adoptingTitle: adoptedTitle)
 
     let after = try library.read(renamed)
     #expect(after["title"] as? String == remote.title)
@@ -218,6 +218,45 @@ private func documentTab(_ content: [[String: Any]]) -> [String: Any] {
     #expect(stored.pendingTitle == nil)
     #expect(stored.syncedTitle == remote.title)
     #expect(stored.revision == "v2")
+}
+
+@Test func googlePullPreservesTheDocumentTitleWhenTheTabTitleIsUnchanged() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let id = try library.create(title: "Project/Notes")
+    let remote = GoogleDocs.convert(documentTab([paragraph("Remote body", 1)]),
+                                    tabID: "t.0", title: "Tab 1", document: "doc", children: [])
+    var link = GoogleLink(document: "doc", tab: remote.id, revision: "v1", synced: "old body", dirty: true,
+                          syncedTitle: remote.title)
+    let adoptedTitle = link.recordPull(from: remote, revision: "v2")
+    #expect(adoptedTitle == nil)
+    try library.setGoogleLink(id, link, adoptingTitle: adoptedTitle)
+    #expect(try library.title(id) == "Project/Notes")
+}
+
+@Test func googlePullPreservesARenameQueuedWhileFetchingTheRemoteVersion() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let id = try library.create(title: "Local/Title")
+    let remote = GoogleDocs.convert(documentTab([paragraph("Remote body", 1)]),
+                                    tabID: "t.0", title: "Remote/Title", document: "doc", children: [])
+    try library.setGoogleLink(id, GoogleLink(document: "doc", tab: remote.id, revision: "v1", synced: "old body",
+                                             dirty: true, syncedTitle: "Original"))
+    let titleBefore = try library.title(id)
+    let pendingTitleBefore = library.googleLink(id)?.pendingTitle
+    #expect(try library.rename(id, title: "Local:Title") == id)
+    var link = try #require(library.googleLink(id))
+    let titleNow = try library.title(id)
+    let adoptedTitle = link.recordPull(from: remote, revision: "v2",
+                                       preservingLocalTitle: titleNow != titleBefore || link.pendingTitle != pendingTitleBefore)
+    #expect(adoptedTitle == nil)
+    try library.setGoogleLink(id, link, adoptingTitle: adoptedTitle)
+    #expect(try library.title(id) == "Local:Title")
+    #expect(library.googleLink(id)?.pendingTitle == "Local:Title")
+    #expect(library.googleLink(id)?.syncedTitle == "Remote/Title")
+    #expect(library.googleLink(id)?.bodyDirty == false)
 }
 
 private final class MockGoogle: @unchecked Sendable {

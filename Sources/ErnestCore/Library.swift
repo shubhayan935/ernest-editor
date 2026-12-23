@@ -56,12 +56,14 @@ public struct GoogleLink: Equatable, Sendable {
         return syncedTitle.map { remoteTitle != $0 } ?? (remoteRevision != revision)
     }
 
-    public mutating func recordPull(from tab: GoogleDocTab, revision: String) {
+    public mutating func recordPull(from tab: GoogleDocTab, revision: String, preservingLocalTitle: Bool = false) -> String? {
+        let adoptTitle = !preservingLocalTitle && syncedTitle.map { $0 != tab.title } == true
         self.revision = revision
         synced = tab.signature
         syncedTitle = tab.title
-        pendingTitle = nil
+        if !preservingLocalTitle { pendingTitle = nil }
         bodyDirty = false
+        return adoptTitle ? tab.title : nil
     }
 }
 

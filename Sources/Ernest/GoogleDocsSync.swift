@@ -27,6 +27,7 @@ final class GoogleDocsSync {
     private var backoff: [String: TimeInterval] = [:]
     private var timers: [String: Task<Void, Never>] = [:]
     private var pushes: [String: Task<Void, Never>] = [:]
+    private var pulling: Set<String> = []
     /// New paths of pages renamed while a push for them was in flight, so the push records its result there.
     private var renames: [String: String] = [:]
 
@@ -207,7 +208,7 @@ final class GoogleDocsSync {
         while let running = pushes[page] { await running.value }
         timers[page]?.cancel()
         timers[page] = nil
-        guard pending.contains(page) || overwrite, states[page] != .paused || overwrite else { return }
+        guard !pulling.contains(page), pending.contains(page) || overwrite, states[page] != .paused || overwrite else { return }
         let task = Task { @MainActor in
             await self.perform(page, interactive: interactive, overwrite: overwrite)
             self.pushes[page] = nil
@@ -288,10 +289,13 @@ final class GoogleDocsSync {
 
     private func pull(_ page: String) async throws {
         let library = library()
-        guard var link = library.googleLink(page) else { return }
+        guard var link = library.googleLink(page), pulling.insert(page).inserted else { return }
+        defer { pulling.remove(page) }
         set(page, .syncing)
         do {
             let before = try library.markdown(page)
+            let titleBefore = try library.title(page)
+            let pendingTitleBefore = link.pendingTitle
             let json = try await client.documentJSON(link.document)
             let doc = GoogleDocs.parse(json)
             func find(_ tabs: [GoogleDocTab]) -> GoogleDocTab? {
@@ -311,10 +315,13 @@ final class GoogleDocsSync {
             }
             _ = try library.save(page, markdown: markdown, previous: before, sidecars: [:])
             link = library.googleLink(page) ?? link
-            link.recordPull(from: tab, revision: doc.revision)
-            try library.setGoogleLink(page, link, adoptingTitle: tab.title)
+            let titleNow = try library.title(page)
+            let preservingLocalTitle = titleNow != titleBefore || link.pendingTitle != pendingTitleBefore
+            let title = link.recordPull(from: tab, revision: doc.revision, preservingLocalTitle: preservingLocalTitle)
+            try library.setGoogleLink(page, link, adoptingTitle: title)
             pending.remove(page)
             set(page, .synced)
+            if link.dirty { enqueue(page) }
             pulled(page)
         } catch {
             set(page, .paused, (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
