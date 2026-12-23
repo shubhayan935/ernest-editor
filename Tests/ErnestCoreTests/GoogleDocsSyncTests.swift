@@ -64,6 +64,49 @@ Last line
     ])
 }
 
+@Test func uploadDecodesEntitiesAndDistinguishesMathFromLiteralText() {
+    let markdown = #"""
+    # R&amp;D &lt;tag&gt; &quot;A&#39;s&quot; &apos;B&apos;&nbsp;&#x1F680;
+
+    **&lt;3** costs $5 to $10. Keep \$literal, `$x$ &amp;`, &amp;lt;, and &unknown;.
+    Inline $x_1^2$ and $\relax 2 &amp; &#36; &#96;$.
+    $$
+    \begin{aligned}
+    x &< y \\
+    z &= 2
+    \end{aligned}
+    $$
+    After
+
+    $$a^2+b^2=c^2$$
+    """#
+    let blocks = DocBlocks.parse(markdown)
+    #expect(blocks == [
+        .paragraph(heading: 1, quote: false, spans: [DocSpan("R&D <tag> \"A's\" 'B'\u{a0}🚀")]),
+        .paragraph(heading: 0, quote: false, spans: [
+            DocSpan("<3", bold: true), DocSpan(" costs $5 to $10. Keep $literal, "), DocSpan("$x$ &amp;", code: true),
+            DocSpan(", &lt;, and &unknown;. Inline "), DocSpan("x_1^2", math: true), DocSpan(" and "),
+            DocSpan("2 & $ `", math: true), DocSpan("."),
+        ]),
+        .math(#"\begin{aligned}"# + "\u{0b}" + #"x &< y \\"# + "\u{0b}z &= 2\u{0b}" + #"\end{aligned}"#),
+        .paragraph(heading: 0, quote: false, spans: [DocSpan("After")]),
+        .math("a^2+b^2=c^2"),
+    ])
+    #expect(DocBlocks.parse("Unclosed $x\n\n$$\nopen") == [
+        .paragraph(heading: 0, quote: false, spans: [DocSpan("Unclosed $x")]),
+        .paragraph(heading: 0, quote: false, spans: [DocSpan("$$ open")]),
+    ])
+}
+
+@Test func previouslyUploadedLiteralEntitiesAndMathKeepTheirSyncBaseline() {
+    let text = "R&amp;D and $x^2$"
+    let oldSignature = DocBlocks.signature([.paragraph(heading: 0, quote: false, spans: [DocSpan(text)])])
+    let remote = documentTab([paragraph(text, 1)])
+    #expect(DocBlocks.matchesSyncedSignature(oldSignature, in: remote))
+    #expect(!DocBlocks.matchesSyncedSignature(oldSignature, in: documentTab([paragraph(text + "!", 1)])))
+    #expect(!GoogleDocsEdit(tab: remote, tabID: "t.0", to: DocBlocks.parse(text)).isEmpty)
+}
+
 @Test func pageLinksPointAtTheirTabOrDoc() {
     let links = ["Plan.md": GoogleLink(document: "doc1", tab: "t.0", revision: "", synced: ""),
                  "Plan/Notes.md": GoogleLink(document: "doc1", tab: "t.9", revision: "", synced: ""),
@@ -372,6 +415,99 @@ private final class MockGoogle: @unchecked Sendable {
     let edited = markdown.replacingOccurrences(of: "  | Ada   | 100   |", with: "  | Ada   | 101   |")
     #expect(try await mock.sync(id, tab: tab, edited) > 0)
     #expect(GoogleDocs.parse(try await mock.document(id)).tabs.first?.markdown == edited)
+}
+
+@Test func entitiesAndMathRoundTripThroughTheDocsAPI() async throws {
+    let mock = try await MockGoogle()
+    let id = try #require(try await mock.call("/v1/documents", ["title": "Math"]).1["documentId"] as? String)
+    let markdown = #"""
+    # R&amp;D &lt;Review&gt; &#x1F680;
+
+    🚀 Inline $x_1^2$ and $\relax 2 &amp; 3$. A literal \$x\$ and &amp;lt;.
+
+    $$
+    x &= 1
+    y &= 2
+    $$
+
+    Normal text
+    """#
+    try await mock.sync(id, tab: "t.0", markdown)
+    let doc = try await mock.document(id)
+    let body = try #require(GoogleDocs.tabJSON(doc, id: "t.0")?["documentTab"] as? [String: Any])
+    let paragraphs = ((body["body"] as? [String: Any])?["content"] as? [[String: Any]] ?? [])
+        .compactMap { $0["paragraph"] as? [String: Any] }
+    let centered = paragraphs.filter { ($0["paragraphStyle"] as? [String: Any])?["alignment"] as? String == "CENTER" }
+    #expect(centered.count == 1)
+    let equation = try #require(centered.first)
+    let runs = try #require(equation["elements"] as? [[String: Any]])
+    let run = try #require(runs.first?["textRun"] as? [String: Any])
+    #expect(run["content"] as? String == "x &= 1\u{0b}y &= 2")
+    let font = (run["textStyle"] as? [String: Any])?["weightedFontFamily"] as? [String: Any]
+    #expect(font?["fontFamily"] as? String == DocBlocks.mathFont)
+
+    let imported = try #require(GoogleDocs.parse(doc).tabs.first)
+    #expect(imported.signature == DocBlocks.signature(DocBlocks.parse(markdown)))
+    #expect(imported.markdown.contains("$x_1^2$"))
+    #expect(imported.markdown.contains("$$\nx &= 1\ny &= 2\n$$"))
+    #expect(try await mock.sync(id, tab: "t.0", imported.markdown) == 0)
+}
+
+@Test func tableMathPipesRoundTripThroughTheDocsAPI() async throws {
+    let mock = try await MockGoogle()
+    let id = try #require(try await mock.call("/v1/documents", ["title": "Table equations"]).1["documentId"] as? String)
+    let markdown = #"""
+    | Formula | Notes |
+    | --- | --- |
+    | $a\|b$ and $\left\\\|x\right\\\|$ | next cell |
+    """#
+    let expected = DocBlock.table([
+        [[DocSpan("Formula")], [DocSpan("Notes")]],
+        [[DocSpan("a|b", math: true), DocSpan(" and "), DocSpan(#"\left\|x\right\|"#, math: true)], [DocSpan("next cell")]],
+    ])
+    #expect(DocBlocks.parse(markdown) == [expected])
+    try await mock.sync(id, tab: "t.0", markdown)
+    let imported = try #require(GoogleDocs.parse(try await mock.document(id)).tabs.first)
+    #expect(imported.markdown.contains(#"| $a\|b$ and $\left\\\|x\right\\\|$ | next cell |"#))
+    #expect(DocBlocks.parse(imported.markdown) == [expected])
+}
+
+@Test func touchingInlineEquationsRoundTripThroughTheDocsAPI() async throws {
+    let mock = try await MockGoogle()
+    let id = try #require(try await mock.call("/v1/documents", ["title": "Touching equations"]).1["documentId"] as? String)
+    let markdown = "Before $x$$y$$z$ after"
+    let blocks = DocBlocks.parse(markdown)
+    guard case let .paragraph(_, _, spans) = blocks.first else { Issue.record("Expected a paragraph"); return }
+    #expect(spans.filter(\.math).map(\.text) == ["x", "y", "z"])
+    try await mock.sync(id, tab: "t.0", markdown)
+    let imported = try #require(GoogleDocs.parse(try await mock.document(id)).tabs.first)
+    #expect(imported.markdown == markdown + "\n")
+    #expect(try await mock.sync(id, tab: "t.0", imported.markdown) == 0)
+}
+
+@Test func linkAddedToDisplayEquationChangesTheSyncSignature() {
+    func tab(linked: Bool) -> [String: Any] {
+        var style: [String: Any] = ["weightedFontFamily": ["fontFamily": DocBlocks.mathFont]]
+        if linked { style["link"] = ["url": "https://example.com/equation"] }
+        let elements = [["textRun": ["content": "x^2\n", "textStyle": style]]]
+        return ["body": ["content": [["paragraph": ["elements": elements, "paragraphStyle": ["alignment": "CENTER"]]]]]]
+    }
+    let synced = DocBlocks.signature(DocBlocks.parse("$$\nx^2\n$$"))
+    #expect(DocBlocks.matchesSyncedSignature(synced, in: tab(linked: false)))
+    #expect(!DocBlocks.matchesSyncedSignature(synced, in: tab(linked: true)))
+}
+
+@Test func touchingBoldEquationsRoundTripThroughTheDocsAPI() async throws {
+    let mock = try await MockGoogle()
+    let id = try #require(try await mock.call("/v1/documents", ["title": "Bold equations"]).1["documentId"] as? String)
+    let markdown = "Before **$x$$y$** after"
+    let blocks = DocBlocks.parse(markdown)
+    guard case let .paragraph(_, _, spans) = blocks.first else { Issue.record("Expected a paragraph"); return }
+    #expect(spans.filter { $0.math && $0.bold }.map(\.text) == ["x", "y"])
+    try await mock.sync(id, tab: "t.0", markdown)
+    let imported = try #require(GoogleDocs.parse(try await mock.document(id)).tabs.first)
+    #expect(imported.markdown == markdown + "\n")
+    #expect(try await mock.sync(id, tab: "t.0", imported.markdown) == 0)
 }
 
 @Test func remoteCodeIndentationChangesTheSyncSignature() {

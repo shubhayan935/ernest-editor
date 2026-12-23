@@ -137,7 +137,7 @@ public struct GoogleDocsEdit {
 
     private func resetParagraphs(_ range: Range<Int>) -> [[String: Any]] {
         [["updateParagraphStyle": ["range": self.range(range), "paragraphStyle": ["namedStyleType": "NORMAL_TEXT"],
-                                   "fields": "namedStyleType,indentStart,indentFirstLine"]],
+                                   "fields": "namedStyleType,indentStart,indentFirstLine,alignment"]],
          ["deleteParagraphBullets": ["range": self.range(range)]]]
     }
 
@@ -172,6 +172,9 @@ public struct GoogleDocsEdit {
                 case let .paragraph(_, _, content):
                     spans.append((start, content))
                     text += content.map(\.text).joined() + "\n"
+                case let .math(equation):
+                    spans.append((start, [DocSpan(equation, math: true)]))
+                    text += equation + "\n"
                 case let .item(level, ordered, task, content):
                     if preset == nil { preset = task ? "BULLET_CHECKBOX" : ordered ? "NUMBERED_DECIMAL_ALPHA_ROMAN" : "BULLET_DISC_CIRCLE_SQUARE" }
                     let tabs = String(repeating: "\t", count: level)
@@ -196,8 +199,10 @@ public struct GoogleDocsEdit {
                     requests.append(["updateParagraphStyle": ["range": self.range(range), "paragraphStyle": style,
                                                               "fields": heading > 0 ? "namedStyleType" : "indentStart,indentFirstLine"]])
                 }
-                if case .rule = block {
+                switch block {
+                case .rule, .math:
                     requests.append(["updateParagraphStyle": ["range": self.range(range), "paragraphStyle": ["alignment": "CENTER"], "fields": "alignment"]])
+                default: break
                 }
             }
             for (start, content) in spans { requests += styles(content, from: start) }
@@ -215,7 +220,12 @@ public struct GoogleDocsEdit {
             if span.bold { style["bold"] = true; fields.append("bold") }
             if span.italic { style["italic"] = true; fields.append("italic") }
             if span.strike { style["strikethrough"] = true; fields.append("strikethrough") }
-            if span.code { style["weightedFontFamily"] = ["fontFamily": "Roboto Mono"]; fields.append("weightedFontFamily") }
+            if span.code || span.math {
+                var font: [String: Any] = ["fontFamily": span.math ? DocBlocks.mathFont : "Roboto Mono"]
+                if span.alternateMathWeight { font["weight"] = DocBlocks.alternateMathWeight }
+                style["weightedFontFamily"] = font
+                fields.append("weightedFontFamily")
+            }
             if let link = span.link.flatMap(Self.docsLink) { style["link"] = link; fields.append("link") }
             guard !fields.isEmpty, length > 0 else { continue }
             requests.append(["updateTextStyle": ["range": range(offset..<offset + length), "textStyle": style, "fields": fields.joined(separator: ",")]])

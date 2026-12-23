@@ -389,7 +389,9 @@ def render(doc, tab_id):
             if style.get("bold"): text = f"<b>{text}</b>"
             if style.get("italic"): text = f"<i>{text}</i>"
             if style.get("strikethrough"): text = f"<s>{text}</s>"
-            if "Mono" in style.get("weightedFontFamily", {}).get("fontFamily", ""): text = f"<code>{text}</code>"
+            font = style.get("weightedFontFamily", {}).get("fontFamily", "")
+            if "Mono" in font: text = f"<code>{text}</code>"
+            if font == "STIX Two Text": text = f'<span class="math">{text}</span>'
             link = style.get("link", {})
             if link.get("url"): text = f'<a href="{html.escape(link["url"])}">{text}</a>'
             elif link.get("tabId"): text = f'<a href="?tab={html.escape(link["tabId"])}">{text}</a>'
@@ -407,7 +409,8 @@ def render(doc, tab_id):
                 continue
             p = element["paragraph"]
             body = runs(p)
-            named = p["paragraphStyle"].get("namedStyleType", "NORMAL_TEXT")
+            style = p["paragraphStyle"]
+            named = style.get("namedStyleType", "NORMAL_TEXT")
             if "bullet" in p:
                 b = p["bullet"]
                 level = b.get("nestingLevel", 0)
@@ -420,10 +423,11 @@ def render(doc, tab_id):
             elif named.startswith("HEADING_") or named == "TITLE":
                 n = 1 if named == "TITLE" else int(named[-1])
                 out.append(f"<h{n}>{body}</h{n}>")
-            elif p["paragraphStyle"].get("indentStart"):
+            elif style.get("indentStart"):
                 out.append(f"<blockquote>{body}</blockquote>")
             else:
-                out.append(f"<p>{body or '&nbsp;'}</p>")
+                align = ' class="center"' if style.get("alignment") == "CENTER" else ""
+                out.append(f"<p{align}>{body or '&nbsp;'}</p>")
         return "".join(out)
 
     def tree(tabs, depth=0):
@@ -435,7 +439,8 @@ def render(doc, tab_id):
 header b{{font-size:18px;font-weight:400}}header .rev{{color:#5f6368;font-size:12px;margin-left:auto}}header button{{font:13px Arial;border:1px solid #c4c7c5;border-radius:16px;background:#fff;padding:6px 14px;cursor:pointer}}
 main{{display:flex}}nav{{width:220px;padding:14px 0}}nav .tab{{display:block;padding:7px 12px;color:#1f1f1f;text-decoration:none;border-radius:0 16px 16px 0;margin-right:12px}}nav .on{{background:#c2e7ff}}
 article{{background:#fff;width:640px;min-height:80vh;margin:16px auto;padding:56px 72px;box-shadow:0 1px 3px #0002}}h1{{font-size:26px;font-weight:400}}h2{{font-size:20px;font-weight:400}}
-img{{max-width:100%;display:block}}table{{border-collapse:collapse}}td{{border:1px solid #c4c7c5;padding:4px 8px}}td p{{margin:0}}.li{{margin:2px 0}}.m{{display:inline-block;width:22px;margin-left:-22px}}code{{font-family:'Roboto Mono',Menlo,monospace}}blockquote{{margin-left:36px}}</style>
+img{{max-width:100%;display:block}}table{{border-collapse:collapse}}td{{border:1px solid #c4c7c5;padding:4px 8px}}td p{{margin:0}}.li{{margin:2px 0}}.m{{display:inline-block;width:22px;margin-left:-22px}}code{{font-family:'Roboto Mono',Menlo,monospace}}blockquote{{margin-left:36px}}
+.math{{font-family:'STIX Two Text','Times New Roman',serif}}.center{{text-align:center}}</style>
 <header><svg width="20" height="27" viewBox="0 0 64 88"><path fill="#3086F6" d="M58 88H6c-3.3 0-6-2.7-6-6V6c0-3.3 2.7-6 6-6h36l22 22v60c0 3.3-2.7 6-6 6z"/><path fill="#0C67D6" d="M42 0l22 22H42V0z"/><path fill="#FDFFFF" d="M50 39H14v-5h36v5zm0 7H14v5h36v-5zM40 58H14v5h26v-5z"/></svg>
 <b>{html.escape(doc.title)}</b><span class="rev">Mock Google Docs · revision {doc.revision}</span>
 <form method=post action="/mock/collaborate/{doc.id}?tab={tab.id}" style="margin:0"><button>Edit as a collaborator</button></form></header>

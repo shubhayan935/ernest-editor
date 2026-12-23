@@ -212,7 +212,9 @@ public enum GoogleDocs {
     static func escape(_ text: String) -> String {
         var result = ""
         for character in text {
-            if "\\`*_[]<>~|".contains(character) { result.append("\\") }
+            if character == "&" { result += "&amp;"; continue }
+            if character == "\u{a0}" { result += "&#160;"; continue }
+            if "\\`*_[]<>~|$".contains(character) { result.append("\\") }
             result.append(character)
         }
         return result
@@ -254,6 +256,11 @@ private struct Converter {
                 continue
             }
             if let paragraph = element["paragraph"] as? [String: Any] {
+                if let equation = DocBlocks.displayMath(in: paragraph) {
+                    flushList()
+                    output.append("$$\n" + equation.replacingOccurrences(of: "\u{0b}", with: "\n") + "\n$$")
+                    continue
+                }
                 let style = paragraph["paragraphStyle"] as? [String: Any] ?? [:]
                 let elements = paragraph["elements"] as? [[String: Any]] ?? []
                 if elements.contains(where: { $0["horizontalRule"] != nil }) {
@@ -332,18 +339,23 @@ private struct Converter {
     private mutating func cellText(_ content: [[String: Any]]) -> String {
         content.compactMap { element -> String? in
             guard let paragraph = element["paragraph"] as? [String: Any] else { return nil }
-            let text = inline(paragraph["elements"] as? [[String: Any]] ?? [])
+            let text = inline(paragraph["elements"] as? [[String: Any]] ?? [], inTable: true)
             return text.isEmpty ? nil : text
         }.joined(separator: " ").replacingOccurrences(of: "\\\n", with: " ")
     }
 
     private struct Run {
         var text: String
-        var bold = false, italic = false, strike = false, code = false
+        var bold = false, italic = false, strike = false, code = false, math = false
+        var alternateMathWeight = false
         var link: String?
+
+        func sharesMarks(with other: Run) -> Bool {
+            bold == other.bold && italic == other.italic && strike == other.strike && link == other.link
+        }
     }
 
-    private mutating func inline(_ elements: [[String: Any]]) -> String {
+    private mutating func inline(_ elements: [[String: Any]], inTable: Bool = false) -> String {
         var runs: [Run] = []
         for element in elements {
             if let textRun = element["textRun"] as? [String: Any] {
@@ -353,6 +365,8 @@ private struct Converter {
                 run.italic = style["italic"] as? Bool ?? false
                 run.strike = style["strikethrough"] as? Bool ?? false
                 run.code = GoogleDocs.isMonospace(style)
+                run.math = DocBlocks.isMath(style)
+                run.alternateMathWeight = run.math && DocBlocks.hasAlternateMathWeight(style)
                 run.link = link(style["link"] as? [String: Any])
                 runs.append(run)
             } else if let rich = element["richLink"] as? [String: Any],
@@ -371,20 +385,30 @@ private struct Converter {
         var merged: [Run] = []
         for run in runs {
             if var last = merged.last, !run.text.hasPrefix("\u{0}"), !last.text.hasPrefix("\u{0}"),
-               last.bold == run.bold, last.italic == run.italic, last.strike == run.strike, last.code == run.code, last.link == run.link {
+               last.sharesMarks(with: run), last.code == run.code, last.math == run.math, last.alternateMathWeight == run.alternateMathWeight {
                 last.text += run.text
                 merged[merged.count - 1] = last
             } else {
                 merged.append(run)
             }
         }
-        return merged.map(render).joined().replacingOccurrences(of: "\u{0b}", with: "\\\n")
+        var groups: [(run: Run, followingMath: [String])] = []
+        for run in merged {
+            if let first = groups.last?.run, first.math, run.math, first.sharesMarks(with: run),
+               first.text.last?.isWhitespace == false, run.text.first?.isWhitespace == false, run.text.last?.isWhitespace == false {
+                groups[groups.count - 1].followingMath.append(run.text)
+            } else {
+                groups.append((run, []))
+            }
+        }
+        return groups.map { render($0.run, inTable: inTable, followingMath: $0.followingMath) }.joined()
+            .replacingOccurrences(of: "\u{0b}", with: "\\\n")
             .trimmingCharacters(in: .whitespaces)
     }
 
-    private func render(_ run: Run) -> String {
+    private func render(_ run: Run, inTable: Bool, followingMath: [String] = []) -> String {
         if run.text.hasPrefix("\u{0}") { return String(run.text.dropFirst()) }
-        let core = run.text.trimmingCharacters(in: .whitespaces)
+        let core = run.text.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
         guard !core.isEmpty else { return run.text }
         let leading = String(run.text.prefix { $0 == " " || $0 == "\t" })
         let trailing = String(run.text.reversed().prefix { $0 == " " || $0 == "\t" })
@@ -395,11 +419,13 @@ private struct Converter {
                 return run.text.components(separatedBy: "\u{0b}").map { line in
                     var part = run
                     part.text = line
-                    return render(part)
+                    return render(part, inTable: inTable)
                 }.joined(separator: "\u{0b}")
             }
             let padding = core.first == "`" || core.last == "`" ? " " : ""
             text = fence + padding + core + padding + fence
+        } else if run.math {
+            text = ([core] + followingMath).map { "$" + DocBlocks.encodeInlineMath($0, inTable: inTable) + "$" }.joined()
         } else {
             text = GoogleDocs.escape(core)
         }
