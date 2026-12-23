@@ -119,6 +119,28 @@ private func documentTab(_ content: [[String: Any]]) -> [String: Any] {
 
 // MARK: Against the mock Docs API
 
+@Test func googleUploadAndTabRenameKeepDisplayPunctuation() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let original = #"Plan/2026: A\B"#
+    let page = try library.create(title: original)
+    let mock = try await MockGoogle()
+    let id = try #require(try await mock.call("/v1/documents", ["title": library.title(page)]).1["documentId"] as? String)
+    let initial = GoogleDocs.parse(try await mock.document(id))
+    #expect(initial.title == original)
+    try library.setGoogleLink(page, GoogleLink(document: id, tab: "t.0", revision: initial.revision, synced: ""))
+    let title = #"Plan:2026: A/B"#
+    #expect(try library.rename(page, title: title) == page)
+    let pending = try #require(library.googleLink(page))
+    #expect(pending.dirty)
+    #expect(pending.pendingTitle == title)
+    let request = GoogleDocs.tabTitleRequest(tab: pending.tab, title: try #require(pending.pendingTitle))
+    let (status, _) = try await mock.call("/v1/documents/\(id):batchUpdate", ["requests": [request]])
+    #expect(status == 200)
+    #expect(GoogleDocs.parse(try await mock.document(id)).tabs.first?.title == title)
+}
+
 private final class MockGoogle: @unchecked Sendable {
     let process = Process()
     let base: String

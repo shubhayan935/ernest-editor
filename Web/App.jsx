@@ -252,7 +252,7 @@ function App() {
     setImporting(href); setError('')
     try {
       const id = await send('importGoogleDoc', parent ? { text: href, parent } : { text: href })
-      await refresh()
+      const list = await refresh()
       if (parent && state.current.id === parent && editor) {
         const { state: doc } = editor, type = doc.schema.marks.link, tr = doc.tr
         doc.doc.descendants((node, pos) => {
@@ -264,7 +264,7 @@ function App() {
         setOverlay('')
         await open(id, { newTab: true })
       }
-      setNotice('Imported “' + names(id).at(-1) + '”')
+      setNotice('Imported “' + displayTitle(id, list) + '”')
     } catch {} finally { setImporting('') }
   }
   async function uploadToGoogle(id) {
@@ -274,7 +274,7 @@ function App() {
     try {
       if (id === state.current.id) await flushEdits()
       await send('googleUpload', { id })
-      setNotice('Uploaded “' + names(id).at(-1) + '” to Google Docs')
+      setNotice('Uploaded “' + displayTitle(id) + '” to Google Docs')
     } catch {} finally { setUploading('') }
   }
   async function resolveConflict(keep) {
@@ -290,6 +290,7 @@ function App() {
     return native(action, params).catch(err => { setError(err.message); throw err })
   }
   async function refresh() { const list = await send('pages'); setPages(list); return list }
+  function displayTitle(id, list = pages) { return list.find(item => item.id === id)?.title ?? names(id).at(-1) }
   const visible = pages.filter(page => !page.id.startsWith('feedback/'))
   const page = pages.find(page => page.id === active)
 
@@ -373,14 +374,15 @@ function App() {
           if (session.pendingSave) session.pendingSave.id = recovered
           session.trail = session.trail.map(replace)
           assignTabs((session.tabs ?? []).map(replace))
-          setActive(recovered); setTitle(names(recovered).at(-1))
+          session.savedTitle = names(recovered).at(-1)
+          setActive(recovered); setTitle(session.savedTitle)
           localStorage.setItem('lastPage', recovered)
           setNotice('The original page moved. Your writing was saved in “' + names(recovered).at(-1) + '”.')
           refresh().catch(() => {})
         }
         if (result.conflictCopy) {
-          setError('Your writing was saved. The disk version was kept as “' + names(result.conflictCopy).at(-1) + '”.')
-          refresh().catch(() => {})
+          const list = await refresh().catch(() => pages)
+          setError('Your writing was saved. The disk version was kept as “' + displayTitle(result.conflictCopy, list) + '”.')
         }
       } catch (error) {
         session.pendingSave ??= value
@@ -492,7 +494,7 @@ function App() {
   async function runHistory(redo, target) {
     const session = state.current
     if (target && target === titleInput.current) {
-      const draft = target.value !== names(session.id).at(-1)
+      const draft = target.value !== session.savedTitle
       if (draft || (redo && session.titleDraftUndone)) {
         session.titleDraftUndone = document.execCommand(redo ? 'redo' : 'undo') && !redo
         return
@@ -542,13 +544,14 @@ function App() {
     const session = state.current
     const value = { text: doc.markdown, comments: doc.comments ?? [], marks: doc.marks ?? [], canvases: doc.canvases ?? {} }
     session.id = id
+    session.savedTitle = doc.title
     session.markdown = doc.markdown
     session.diskRevision = doc.revision
     const restoreHistory = doc.historyVersion === 1 && session.discardedHistory.get(id) !== doc.revision
     session.past = restoreHistory ? doc.undo ?? [] : []
     session.future = restoreHistory ? doc.redo ?? [] : []
     session.editAt = 0
-    setActive(id); setTitle(names(id).at(-1)); setError(''); setSelection(null); selectComment(null)
+    setActive(id); setTitle(session.savedTitle); setError(''); setSelection(null); selectComment(null)
     setOverlay(current => current === 'comment' ? '' : current)
     apply(value)
     if (!editor.isEditable) editor.setEditable(true, false)
@@ -588,37 +591,40 @@ function App() {
     if (!session.renaming) {
       if (!session.id) return
       const nextTitle = titleInput.current?.value ?? title
-      if (names(session.id).at(-1) === nextTitle) return
-      session.renaming = commitTitle(nextTitle.trim()).finally(() => { session.renaming = null })
+      if (session.savedTitle === nextTitle) return
+      if (!nextTitle.trim()) { setTitle(session.savedTitle); return }
+      session.renaming = commitTitle(session.id, session.savedTitle, nextTitle).finally(() => { session.renaming = null })
     }
     return session.renaming
   }
-  async function commitTitle(nextTitle) {
-    const id = state.current.id
-    if (!id || !nextTitle || names(id).at(-1) === nextTitle) return
+  async function commitTitle(id, previousTitle, nextTitle) {
     await pageHistory.current.perform(async () => {
       const next = await renamePage(id, { text: nextTitle })
-      if (next !== id) return {
-        undo: () => renamePage(next, { destination: id }),
-        redo: () => renamePage(id, { destination: next }),
+      return {
+        undo: () => renamePage(next, { destination: id, text: previousTitle }),
+        redo: () => renamePage(id, { destination: next, text: nextTitle }),
       }
     })
   }
   async function renamePage(id, params) {
     await flushEdits()
-    const next = await send('rename', { id, ...params })
-    if (next === id) return next
-    const replace = item => item === id ? next : isPageOrChild(item, id) ? next.slice(0, -3) + item.slice(id.length - 3) : item
+    const { id: next, title: nextTitle } = await send('rename', { id, ...params })
     const session = state.current
-    session.trail = session.trail.map(replace)
-    session.closed = session.closed.map(replace)
-    assignTabs((session.tabs ?? []).map(replace))
-    setPin(current => replace(current ?? ''))
-    if (isPageOrChild(session.id, id)) {
-      session.id = replace(session.id)
-      setActive(session.id)
-      setTitle(names(session.id).at(-1))
-      localStorage.setItem('lastPage', session.id)
+    if (session.id === id) {
+      session.savedTitle = nextTitle
+      setTitle(nextTitle)
+    }
+    if (next !== id) {
+      const replace = item => item === id ? next : isPageOrChild(item, id) ? next.slice(0, -3) + item.slice(id.length - 3) : item
+      session.trail = session.trail.map(replace)
+      session.closed = session.closed.map(replace)
+      assignTabs((session.tabs ?? []).map(replace))
+      setPin(current => replace(current ?? ''))
+      if (isPageOrChild(session.id, id)) {
+        session.id = replace(session.id)
+        setActive(session.id)
+        localStorage.setItem('lastPage', session.id)
+      }
     }
     await refresh().catch(() => {})
     return next
@@ -1281,7 +1287,7 @@ function App() {
   }
 
   const openSidebar = !focus && (sidebar || peek)
-  const breadcrumb = pageBreadcrumbs(active, title)
+  const breadcrumb = pageBreadcrumbs(active, title, pages)
   const commentAnchored = draftAnchor !== null
   const hint = splitSearch(query).hint
   const updateKey = update.state === 'available' ? update.build : update.state
@@ -1319,7 +1325,7 @@ function App() {
           endTabDrag(true)
         }}>
           {(tabPreview ?? tabs).map(id => {
-            const tabTitle = pages.find(item => item.id === id)?.title ?? names(id).at(-1)
+            const tabTitle = displayTitle(id)
             return <div key={id} data-page={id} data-tab-id={id} className="tab-slot">
               <div className={'tab' + (id === active ? ' active' : '') + (id === draggedTab ? ' dragging' : '')} draggable
                 onDragStart={event => {
@@ -1423,7 +1429,7 @@ function App() {
     <input type="file" ref={imageInput} accept="image/*" hidden onChange={event => { addImage(event.target.files[0]); event.target.value = '' }} />
     {notice && <div className="notice" role="status">{notice}</div>}
     {hoveredLink && <LinkPreview key={hoveredLink.page ?? hoveredLink.href} link={hoveredLink}
-      pageTitle={pages.find(page => page.id === hoveredLink.page)?.title} card={linkPreviewCard} writing={writing}
+      pageTitle={hoveredLink.page ? displayTitle(hoveredLink.page) : undefined} card={linkPreviewCard} writing={writing}
       importing={importing} onImport={href => importGoogleDoc(href, true).catch(() => {})} />}
     <div className="update-anchor">
       <UpdateToast status={installedNotice ?? update} version={version} hidden={!installedNotice && (delayed || hideAutomaticUpdate)}
@@ -1519,7 +1525,7 @@ function App() {
         <div className="panel-title">{({ link: 'Add hyperlink', export: 'Export page', textColor: 'Text color', highlightColors: 'Highlight', settings: 'Settings', shortcuts: 'Keyboard shortcuts', history: 'Page history', googleConflict: 'Google Doc changed' })[overlay]}
           <Button icon="close" label="Close" onClick={() => setOverlay('')} /></div>
         {overlay === 'link' && <><input autoFocus aria-label="Hyperlink address" placeholder="Paste a URL…" value={note} onChange={e => setNote(e.target.value)} onKeyDown={e => noteKey(e, commitLink)} /><div className="panel-foot"><button className="filled" onClick={commitLink}>Apply</button></div></>}
-        {overlay === 'googleConflict' && <><p className="conflict-text">“{names(conflictPage).at(-1)}” was edited in Google Docs since Ernest last synced it. Sync is paused so neither version is lost.</p>
+        {overlay === 'googleConflict' && <><p className="conflict-text">“{displayTitle(conflictPage)}” was edited in Google Docs since Ernest last synced it. Sync is paused so neither version is lost.</p>
           <div className="panel-foot"><button onClick={() => resolveConflict('google').catch(() => {})}>Keep Google’s version</button>
             <button className="filled" onClick={() => resolveConflict('ernest').catch(() => {})}>Overwrite with Ernest’s</button></div></>}
         {overlay === 'export' && <div className="modal-options">{[['md', 'Markdown'], ['pdf', 'PDF'], ['txt', 'Plain text']].map(([format, label]) => <button key={format} onClick={() => exportAs(format).catch(() => {})}>{label}</button>)}</div>}

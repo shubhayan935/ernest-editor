@@ -379,28 +379,30 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
             if page == todoPage { rebuildStatus() }
             googleSync.edited(page)
             return result
-        case "create": return try library.create(title: params["title"] as? String ?? "Untitled", parent: params["parent"] as? String)
+        case "create": return try library.create(title: params["title"] as? String, parent: params["parent"] as? String)
         case "rename":
+            let oldTitle = try library.title(page)
             let target: String
             if let destination = params["destination"] as? String {
-                target = try library.rename(page, to: destination)
+                target = try library.rename(page, to: destination, title: params["text"] as? String)
             } else {
                 target = try library.rename(page, title: text)
             }
-            guard target != page else { return target }
+            let title = try library.title(target)
+            if target != page { googleSync.moved(page, to: target) }
+            if title != oldTitle, library.googleLink(target)?.pendingTitle != nil { googleSync.edited(target) }
             if let pinned = todoPage {
                 let prefix = String(page.dropLast(3)) + "/"
                 if pinned == page {
                     todoPage = target
                     rebuildStatus()
-                } else if pinned.hasPrefix(prefix) {
+                } else if target != page, pinned.hasPrefix(prefix) {
                     todoPage = String(target.dropLast(3)) + "/" + pinned.dropFirst(prefix.count)
                     rebuildStatus()
                 }
             }
-            index.rebuild(library)
-            googleSync.moved(page, to: target)
-            return target
+            indexedAt = index.rebuild(library)
+            return ["id": target, "title": title]
         case "trash":
             let bundle = try library.remove(page)
             let pin = todoPage == page || todoPage?.hasPrefix(String(page.dropLast(3)) + "/") == true ? todoPage : nil
@@ -513,7 +515,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
 
     private func rebuildStatus() {
-        guard let id = todoPage, let file = try? library.url(id), let markdown = try? library.markdown(id) else {
+        guard let id = todoPage, let title = try? library.title(id), let markdown = try? library.markdown(id) else {
             if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
             statusItem = nil
             return
@@ -525,7 +527,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
             statusItem = item
         }
         let menu = NSMenu()
-        let pageItem = menu.addItem(withTitle: file.deletingPathExtension().lastPathComponent, action: #selector(openStatusPage(_:)), keyEquivalent: "")
+        let pageItem = menu.addItem(withTitle: title, action: #selector(openStatusPage(_:)), keyEquivalent: "")
         pageItem.target = self
         pageItem.representedObject = id
         menu.addItem(.separator())

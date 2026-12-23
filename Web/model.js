@@ -14,12 +14,14 @@ export function parentOf(id) {
 
 export function names(id) { return id.replace(/\.md$/i, '').split('/') }
 
-export function pageBreadcrumbs(id, title) {
+export function pageBreadcrumbs(id, title, pages = []) {
   const path = names(id)
   if (path.length < 2) return []
-  return path.map((name, i) => i === path.length - 1
-    ? { id, name: title.trim() ? title : 'Untitled' }
-    : { id: path.slice(0, i + 1).join('/') + '.md', name })
+  return path.map((name, i) => {
+    if (i === path.length - 1) return { id, name: title.trim() ? title : 'Untitled' }
+    const ancestor = path.slice(0, i + 1).join('/') + '.md'
+    return { id: ancestor, name: pages.find(page => page.id === ancestor)?.title ?? name }
+  })
 }
 
 export function isPageOrChild(id, page) {

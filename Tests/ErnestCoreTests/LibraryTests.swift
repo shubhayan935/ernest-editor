@@ -2,6 +2,68 @@ import Foundation
 import Testing
 @testable import ErnestCore
 
+@Test func displayTitlesUseSidecarsAndKeepFilePathsUnique() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let title = #"A/B: C\D"#
+    let page = try library.create(title: title, markdown: "Original")
+    let collision = try library.create(title: "A B  C D")
+    #expect(page == "A B  C D.md")
+    #expect(collision == "A B  C D 2.md")
+    let sidecar = try library.url(page).deletingLastPathComponent().appendingPathComponent(".A B  C D.md.ernest.json")
+    let metadata = try JSONSerialization.jsonObject(with: Data(contentsOf: sidecar)) as? [String: String]
+    #expect(metadata?["title"] == title)
+    try library.save(page, markdown: "Updated", previous: "Original", sidecars: [:])
+    let reopened = try Library(root: root)
+    #expect(try reopened.read(page)["title"] as? String == title)
+    #expect(try reopened.title(collision) == "A B  C D")
+    #expect(reopened.pages().first { $0.id == page }?.title == title)
+
+    let legacy = try reopened.url("Legacy.md")
+    try Data().write(to: legacy)
+    #expect(try reopened.read("Legacy.md")["title"] as? String == "Legacy")
+    #expect(reopened.pages().first { $0.id == "Legacy.md" }?.title == "Legacy")
+    _ = try reopened.create()
+    #expect(try reopened.title(reopened.create()) == "Untitled 2")
+}
+
+@Test func titleHistoryRestoresBothDisplayNamesAndPaths() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let page = try library.create(title: "A/B")
+    let child = try library.create(title: "C/D", parent: page)
+    try library.setTodo(page, true)
+    #expect(try library.rename(page, title: "A:B") == page)
+    #expect(try library.title(page) == "A:B")
+    #expect(try library.rename(page, to: page, title: "A/B") == page)
+    #expect(try library.title(page) == "A/B")
+    #expect(try library.rename(page, to: page, title: "A:B") == page)
+    #expect(try library.title(page) == "A:B")
+    let moved = try library.rename(page, title: #"X\Y"#)
+    #expect(moved == "X Y.md")
+    #expect(try library.title(moved) == #"X\Y"#)
+    #expect(try library.title("X Y/C D.md") == "C/D")
+    #expect(try library.rename(moved, to: page, title: "A:B") == page)
+    #expect(try library.title(page) == "A:B")
+    #expect(try library.title(child) == "C/D")
+    #expect(try library.isTodo(page))
+}
+
+@Test func searchIndexesTheDisplayTitleAfterAnInPlaceRename() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let page = try library.create(title: "Orchard/Pear")
+    let index = try SearchIndex(at: root.appendingPathComponent("search.sqlite"))
+    index.rebuild(library)
+    #expect(index.search("Orchard", hint: nil).contains { $0.page == page && $0.title == "Orchard/Pear" })
+    #expect(try library.rename(page, title: "Orchard:Pear") == page)
+    index.rebuild(library)
+    #expect(index.search("Orchard", hint: nil).contains { $0.page == page && $0.title == "Orchard:Pear" })
+}
+
 @Test func historyOnlyCollapsesAdjacentDuplicatesWithinEachStack() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

@@ -3,7 +3,6 @@ import { native } from './bridge'
 import { linkPreviewPosition } from './editorLinks'
 import { GoogleDocsLogo } from './GoogleDocs'
 import { isGoogleDocLink } from './googleDocsLinks'
-import { names } from './model'
 
 const previews = new Map()
 
@@ -41,7 +40,7 @@ export function LinkPreview({ link, pageTitle, card, writing, importing, onImpor
     <div className="link-preview-row">
       <div className="link-preview-text">
         {metadata?.title && <strong>{metadata.title}</strong>}
-        <span>{page ? (pageTitle || names(page).at(-1)) : href}</span>
+        <span>{page ? pageTitle : href}</span>
         {googleDoc && !importing && <span className="doc-link-tooltip" aria-hidden="true">Import as subpage</span>}
       </div>
       {googleDoc && <button className="doc-link-button" disabled={!!importing}

@@ -31,6 +31,13 @@ test('breadcrumbs end with the nested page’s live title and omit root pages', 
     { id: 'Drafts/Essays/Walking.md', name: 'Walking outside' },
   ])
   assert.deepEqual(pageBreadcrumbs('Drafts/Walking.md', '').at(-1), { id: 'Drafts/Walking.md', name: 'Untitled' })
+  assert.deepEqual(pageBreadcrumbs('Draft Notes/Essays/Walking Outside.md', 'Walking/Outside', [
+    { id: 'Draft Notes.md', title: 'Draft:Notes' },
+  ]), [
+    { id: 'Draft Notes.md', name: 'Draft:Notes' },
+    { id: 'Draft Notes/Essays.md', name: 'Essays' },
+    { id: 'Draft Notes/Essays/Walking Outside.md', name: 'Walking/Outside' },
+  ])
 })
 
 
