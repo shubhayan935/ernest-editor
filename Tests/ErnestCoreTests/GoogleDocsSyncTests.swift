@@ -88,6 +88,7 @@ Last line
     let page = try GoogleDocsImport.write(bundle, parent: nil, to: library)
     let link = try #require(library.googleLink(page))
     #expect(link.document == "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd" && link.tab == "t.0" && !link.synced.isEmpty && !link.dirty)
+    #expect(link.syncedTitle == bundle.root.tabs.first?.title)
     #expect(library.googleLinks().count == library.pages().count)
     try library.setGoogleLink(page, nil)
     #expect(library.googleLink(page) == nil)
@@ -165,6 +166,29 @@ private func documentTab(_ content: [[String: Any]]) -> [String: Any] {
     let (status, _) = try await mock.call("/v1/documents/\(id):batchUpdate", ["requests": [request]])
     #expect(status == 200)
     #expect(GoogleDocs.parse(try await mock.document(id)).tabs.first?.title == title)
+}
+
+@Test func aRemoteTabRenameConflictsEvenWhenTheBodyIsUnchanged() async throws {
+    let mock = try await MockGoogle()
+    let id = try #require(try await mock.call("/v1/documents", ["title": "Document"]).1["documentId"] as? String)
+    let before = GoogleDocs.parse(try await mock.document(id))
+    let tab = try #require(before.tabs.first)
+    var link = GoogleLink(document: id, tab: tab.id, revision: before.revision, synced: tab.signature, syncedTitle: tab.title)
+    link.pendingTitle = "Local/Rename"
+    #expect(!link.hasTitleConflict(remoteTitle: tab.title, revision: before.revision))
+    #expect(!link.hasTitleConflict(remoteTitle: tab.title, revision: "unrelated edit in another tab"))
+
+    let request = GoogleDocs.tabTitleRequest(tab: tab.id, title: "Remote:Rename")
+    let (status, _) = try await mock.call("/v1/documents/\(id):batchUpdate", ["requests": [request]])
+    #expect(status == 200)
+    let after = GoogleDocs.parse(try await mock.document(id))
+    let remote = try #require(after.tabs.first)
+    #expect(remote.signature == tab.signature)
+    #expect(link.hasTitleConflict(remoteTitle: remote.title, revision: after.revision))
+    link.syncedTitle = nil
+    #expect(link.hasTitleConflict(remoteTitle: remote.title, revision: after.revision))
+    link.pendingTitle = remote.title
+    #expect(!link.hasTitleConflict(remoteTitle: remote.title, revision: after.revision))
 }
 
 private final class MockGoogle: @unchecked Sendable {

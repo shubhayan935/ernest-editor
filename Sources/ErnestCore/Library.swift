@@ -18,20 +18,23 @@ public struct GoogleLink: Equatable, Sendable {
     public var synced: String
     public var bodyDirty: Bool
     public var pendingTitle: String?
+    public var syncedTitle: String?
     public var dirty: Bool { bodyDirty || pendingTitle != nil }
 
-    public init(document: String, tab: String, revision: String, synced: String, dirty: Bool = false) {
+    public init(document: String, tab: String, revision: String, synced: String, dirty: Bool = false, syncedTitle: String? = nil) {
         self.document = document
         self.tab = tab
         self.revision = revision
         self.synced = synced
         self.bodyDirty = dirty
+        self.syncedTitle = syncedTitle
     }
 
     init?(_ value: Any?) {
         guard let value = value as? [String: Any], let document = value["document"] as? String else { return nil }
         self.init(document: document, tab: value["tab"] as? String ?? "", revision: value["revision"] as? String ?? "",
-                  synced: value["synced"] as? String ?? "", dirty: value["dirty"] as? Bool ?? false)
+                  synced: value["synced"] as? String ?? "", dirty: value["dirty"] as? Bool ?? false,
+                  syncedTitle: value["syncedTitle"] as? String)
         pendingTitle = value["pendingTitle"] as? String
         bodyDirty = value["bodyDirty"] as? Bool ?? (dirty && pendingTitle == nil)
     }
@@ -40,11 +43,17 @@ public struct GoogleLink: Equatable, Sendable {
         var value: [String: Any] = ["document": document, "tab": tab, "revision": revision, "synced": synced, "dirty": dirty]
         value["bodyDirty"] = bodyDirty
         value["pendingTitle"] = pendingTitle
+        value["syncedTitle"] = syncedTitle
         return value
     }
 
     public func needsBodyPush(signature: String, overwrite: Bool) -> Bool {
         (bodyDirty && signature != synced) || (overwrite && (bodyDirty || pendingTitle == nil))
+    }
+
+    public func hasTitleConflict(remoteTitle: String, revision remoteRevision: String) -> Bool {
+        guard let pendingTitle, remoteTitle != pendingTitle else { return false }
+        return syncedTitle.map { remoteTitle != $0 } ?? (remoteRevision != revision)
     }
 }
 

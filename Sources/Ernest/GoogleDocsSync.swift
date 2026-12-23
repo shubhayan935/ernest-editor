@@ -175,7 +175,10 @@ final class GoogleDocsSync {
         let revision = changes.isEmpty ? json["revisionId"] as? String ?? ""
             : try await client.batchUpdate(document, changes, revision: json["revisionId"] as? String).revision
         for (id, _, signature) in edits {
-            try library.setGoogleLink(id, GoogleLink(document: document, tab: tabs[id] ?? "", revision: revision, synced: signature))
+            let tab = tabs[id] ?? ""
+            let tabTitle = (GoogleDocs.tabJSON(json, id: tab)?["tabProperties"] as? [String: Any])?["title"] as? String
+            try library.setGoogleLink(id, GoogleLink(document: document, tab: tab, revision: revision,
+                                                   synced: signature, syncedTitle: tabTitle))
             states[id] = .synced
             let now = DocBlocks.parse(try library.read(id)["markdown"] as? String ?? "", link: resolver)
             if DocBlocks.signature(now) != signature { edited(id) }
@@ -228,15 +231,22 @@ final class GoogleDocsSync {
             let pendingTitle = link.pendingTitle
             let syncBody = link.needsBodyPush(signature: signature, overwrite: overwrite)
             var revision = link.revision
+            var syncedTitle = link.syncedTitle
+            var bodyChangedRemotely = false
             if syncBody || pendingTitle != nil {
                 let json = try await client.documentJSON(link.document)
-                guard let body = GoogleDocs.tabJSON(json, id: link.tab)?["documentTab"] as? [String: Any] else {
+                guard let tab = GoogleDocs.tabJSON(json, id: link.tab), let body = tab["documentTab"] as? [String: Any] else {
                     throw GoogleDocsClientError.noAccess
                 }
                 revision = json["revisionId"] as? String ?? ""
-                if !overwrite, revision != link.revision, !DocBlocks.matchesSyncedSignature(link.synced, in: body) {
-                    throw GoogleDocsClientError.conflict
+                if let remoteTitle = (tab["tabProperties"] as? [String: Any])?["title"] as? String {
+                    if !overwrite, link.hasTitleConflict(remoteTitle: remoteTitle, revision: revision) {
+                        throw GoogleDocsClientError.conflict
+                    }
+                    syncedTitle = remoteTitle
                 }
+                bodyChangedRemotely = revision != link.revision && !DocBlocks.matchesSyncedSignature(link.synced, in: body)
+                if !overwrite, bodyChangedRemotely { throw GoogleDocsClientError.conflict }
                 var requests: [[String: Any]] = []
                 if syncBody {
                     let edit = GoogleDocsEdit(tab: body, tabID: link.tab, to: blocks)
@@ -251,7 +261,8 @@ final class GoogleDocsSync {
             }
             let page = renamed(page)
             link = library.googleLink(page) ?? link
-            link.revision = revision
+            if syncBody || !bodyChangedRemotely { link.revision = revision }
+            link.syncedTitle = pendingTitle ?? syncedTitle
             if syncBody { link.synced = signature }
             if link.pendingTitle == pendingTitle { link.pendingTitle = nil }
             if (lastEdit[page] ?? .distantPast) <= started { link.bodyDirty = false }
@@ -260,6 +271,7 @@ final class GoogleDocsSync {
             backoff[page] = nil
             if link.dirty { schedule(page) } else { pending.remove(page); set(page, .synced) }
         } catch GoogleDocsClientError.conflict {
+            let page = renamed(page)
             set(page, .paused, "Changed in Google Docs since the last sync")
             conflict(page)
         } catch GoogleDocsClientError.noAccess {
@@ -287,6 +299,8 @@ final class GoogleDocsSync {
                 return nil
             }
             guard let tab = find(doc.tabs) ?? (link.tab.isEmpty ? doc.tabs.first : nil) else { throw GoogleDocsClientError.noAccess }
+            let keepRemoteTitle = link.hasTitleConflict(remoteTitle: tab.title, revision: doc.revision)
+            let pendingTitle = link.pendingTitle
             var images: [URL: String] = [:]
             for url in Set(tab.images.values) {
                 if let (data, type) = try? await client.image(url), !data.isEmpty, data.count <= GoogleDocsImport.maxImageBytes {
@@ -301,6 +315,8 @@ final class GoogleDocsSync {
             link = library.googleLink(page) ?? link
             link.revision = doc.revision
             link.synced = tab.signature
+            link.syncedTitle = tab.title
+            if keepRemoteTitle, link.pendingTitle == pendingTitle { link.pendingTitle = nil }
             link.bodyDirty = false
             try library.setGoogleLink(page, link)
             pending.remove(page)
