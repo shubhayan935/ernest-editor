@@ -53,7 +53,8 @@ public enum GoogleDocsImport {
             }
             let markdown = markdown(tab, images: images) { pages[key($0, $1)] }
             try Data(markdown.utf8).write(to: try library.url(page), options: [.atomic])
-            try library.setGoogleLink(page, GoogleLink(document: doc.id, tab: tab.id, revision: doc.revision, synced: tab.signature))
+            try library.setGoogleLink(page, GoogleLink(document: doc.id, tab: tab.id, revision: doc.revision,
+                                                      synced: tab.signature, syncedTitle: tab.title))
         }
         return tab.flatMap { pages[key(bundle.root.id, $0)] } ?? root
     }

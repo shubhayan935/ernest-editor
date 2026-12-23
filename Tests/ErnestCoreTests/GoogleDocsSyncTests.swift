@@ -88,6 +88,7 @@ Last line
     let page = try GoogleDocsImport.write(bundle, parent: nil, to: library)
     let link = try #require(library.googleLink(page))
     #expect(link.document == "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd" && link.tab == "t.0" && !link.synced.isEmpty && !link.dirty)
+    #expect(link.syncedTitle == bundle.root.tabs.first?.title)
     #expect(library.googleLinks().count == library.pages().count)
     try library.setGoogleLink(page, nil)
     #expect(library.googleLink(page) == nil)
@@ -100,6 +101,32 @@ Last line
     let requests = edit.requests()
     let deletes = requests.compactMap { ($0["deleteContentRange"] as? [String: Any])?["range"] as? [String: Any] }
     #expect(deletes.count == 1 && deletes[0]["startIndex"] as? Int == 7 && deletes[0]["endIndex"] as? Int == 13)
+}
+
+@Test func aTitleOnlyRenameDoesNotPushAnImportedBodyThatCannotRoundTrip() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    var indented = paragraph("Indented", 1)
+    var contents = try #require(indented["paragraph"] as? [String: Any])
+    contents["paragraphStyle"] = ["indentStart": ["magnitude": 36.0, "unit": "PT"] as [String: Any]]
+    indented["paragraph"] = contents
+    let tab = GoogleDocs.convert(documentTab([indented]), tabID: "t.0", title: "Original", document: "doc", children: [])
+    let doc = GoogleDoc(id: "doc", title: "Original", tabs: [tab])
+    let page = try GoogleDocsImport.write(GoogleDocsBundle(root: doc, linked: [], images: [:]), parent: nil, to: library)
+    let renamed = try library.rename(page, title: "New/Title")
+    let link = try #require(library.googleLink(renamed))
+    let localSignature = DocBlocks.signature(DocBlocks.parse(try library.markdown(renamed)))
+    #expect(localSignature != link.synced)
+    #expect(link.dirty)
+    #expect(link.pendingTitle == "New/Title")
+    #expect(!link.needsBodyPush(signature: localSignature, overwrite: false))
+    #expect(!link.needsBodyPush(signature: localSignature, overwrite: true))
+
+    var bodyEdited = link
+    bodyEdited.bodyDirty = true
+    try library.setGoogleLink(renamed, bodyEdited)
+    #expect(try #require(library.googleLink(renamed)).needsBodyPush(signature: localSignature, overwrite: false))
 }
 
 private func paragraph(_ text: String, _ start: Int) -> [String: Any] {
@@ -118,6 +145,140 @@ private func documentTab(_ content: [[String: Any]]) -> [String: Any] {
 }
 
 // MARK: Against the mock Docs API
+
+@Test func googleUploadAndTabRenameKeepDisplayPunctuation() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let original = #"Plan/2026: A\B"#
+    let page = try library.create(title: original)
+    let mock = try await MockGoogle()
+    let id = try #require(try await mock.call("/v1/documents", ["title": library.title(page)]).1["documentId"] as? String)
+    let initial = GoogleDocs.parse(try await mock.document(id))
+    #expect(initial.title == original)
+    try library.setGoogleLink(page, GoogleLink(document: id, tab: "t.0", revision: initial.revision, synced: ""))
+    let title = #"Plan:2026: A/B"#
+    #expect(try library.rename(page, title: title) == page)
+    let pending = try #require(library.googleLink(page))
+    #expect(pending.dirty)
+    #expect(pending.pendingTitle == title)
+    let request = GoogleDocs.tabTitleRequest(tab: pending.tab, title: try #require(pending.pendingTitle))
+    let (status, _) = try await mock.call("/v1/documents/\(id):batchUpdate", ["requests": [request]])
+    #expect(status == 200)
+    #expect(GoogleDocs.parse(try await mock.document(id)).tabs.first?.title == title)
+}
+
+@Test func aRemoteTabRenameConflictsEvenWhenTheBodyIsUnchanged() async throws {
+    let mock = try await MockGoogle()
+    let id = try #require(try await mock.call("/v1/documents", ["title": "Document"]).1["documentId"] as? String)
+    let before = GoogleDocs.parse(try await mock.document(id))
+    let tab = try #require(before.tabs.first)
+    var link = GoogleLink(document: id, tab: tab.id, revision: before.revision, synced: tab.signature, syncedTitle: tab.title)
+    link.pendingTitle = "Local/Rename"
+    #expect(!link.hasTitleConflict(remoteTitle: tab.title, revision: before.revision))
+    #expect(!link.hasTitleConflict(remoteTitle: tab.title, revision: "unrelated edit in another tab"))
+
+    let request = GoogleDocs.tabTitleRequest(tab: tab.id, title: "Remote:Rename")
+    let (status, _) = try await mock.call("/v1/documents/\(id):batchUpdate", ["requests": [request]])
+    #expect(status == 200)
+    let after = GoogleDocs.parse(try await mock.document(id))
+    let remote = try #require(after.tabs.first)
+    #expect(remote.signature == tab.signature)
+    #expect(link.hasTitleConflict(remoteTitle: remote.title, revision: after.revision))
+    link.syncedTitle = nil
+    #expect(link.hasTitleConflict(remoteTitle: remote.title, revision: after.revision))
+    link.pendingTitle = remote.title
+    #expect(!link.hasTitleConflict(remoteTitle: remote.title, revision: after.revision))
+}
+
+@Test func applyingTheRemoteVersionClearsQueuedBodyAndTitleEdits() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let id = try library.create(title: "Original")
+    try library.save(id, markdown: "Local edit\n", previous: nil, sidecars: [:])
+    let body = documentTab([paragraph("Hello", 1)])
+    let remote = GoogleDocs.convert(body, tabID: "t.0", title: "Remote/Title", document: "doc", children: [])
+    try library.setGoogleLink(id, GoogleLink(document: "doc", tab: remote.id, revision: "v1",
+                                             synced: remote.signature, dirty: true, syncedTitle: "Original"))
+    let renamed = try library.rename(id, title: "Local/Title")
+
+    var link = try #require(library.googleLink(renamed))
+    #expect(link.bodyDirty)
+    #expect(link.hasTitleConflict(remoteTitle: remote.title, revision: "v2"))
+    try library.save(renamed, markdown: remote.markdown, previous: "Local edit\n", sidecars: [:])
+    let adoptedTitle = link.recordPull(from: remote, revision: "v2")
+    try library.setGoogleLink(renamed, link, adoptingTitle: adoptedTitle)
+
+    let after = try library.read(renamed)
+    #expect(after["title"] as? String == remote.title)
+    #expect(after["markdown"] as? String == remote.markdown)
+    let stored = try #require(library.googleLink(renamed))
+    #expect(!stored.dirty)
+    #expect(stored.pendingTitle == nil)
+    #expect(stored.syncedTitle == remote.title)
+    #expect(stored.revision == "v2")
+}
+
+@Test func googlePullPreservesTheDocumentTitleWhenTheTabTitleIsUnchanged() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let id = try library.create(title: "Project/Notes")
+    let remote = GoogleDocs.convert(documentTab([paragraph("Remote body", 1)]),
+                                    tabID: "t.0", title: "Tab 1", document: "doc", children: [])
+    var link = GoogleLink(document: "doc", tab: remote.id, revision: "v1", synced: "old body", dirty: true,
+                          syncedTitle: remote.title)
+    let adoptedTitle = link.recordPull(from: remote, revision: "v2")
+    #expect(adoptedTitle == nil)
+    try library.setGoogleLink(id, link, adoptingTitle: adoptedTitle)
+    #expect(try library.title(id) == "Project/Notes")
+}
+
+@Test func googlePullPreservesARenameQueuedWhileFetchingTheRemoteVersion() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let id = try library.create(title: "Local/Title")
+    let remote = GoogleDocs.convert(documentTab([paragraph("Remote body", 1)]),
+                                    tabID: "t.0", title: "Remote/Title", document: "doc", children: [])
+    try library.setGoogleLink(id, GoogleLink(document: "doc", tab: remote.id, revision: "v1", synced: "old body",
+                                             dirty: true, syncedTitle: "Original"))
+    let titleBefore = try library.title(id)
+    let pendingTitleBefore = library.googleLink(id)?.pendingTitle
+    #expect(try library.rename(id, title: "Local:Title") == id)
+    var link = try #require(library.googleLink(id))
+    let titleNow = try library.title(id)
+    let adoptedTitle = link.recordPull(from: remote, revision: "v2",
+                                       preservingLocalTitle: titleNow != titleBefore || link.pendingTitle != pendingTitleBefore)
+    #expect(adoptedTitle == nil)
+    try library.setGoogleLink(id, link, adoptingTitle: adoptedTitle)
+    #expect(try library.title(id) == "Local:Title")
+    #expect(library.googleLink(id)?.pendingTitle == "Local:Title")
+    #expect(library.googleLink(id)?.syncedTitle == "Remote/Title")
+    #expect(library.googleLink(id)?.bodyDirty == false)
+}
+
+@Test func googlePullRestoresTheUnchangedRemoteTitleWhenALocalRenameWasQueued() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let id = try library.create(title: "Remote/Title")
+    let originalBody = DocBlocks.signature(DocBlocks.parse("Original body"))
+    let remote = GoogleDocs.convert(documentTab([paragraph("Remote edit", 1)]),
+                                    tabID: "t.0", title: "Remote/Title", document: "doc", children: [])
+    try library.setGoogleLink(id, GoogleLink(document: "doc", tab: remote.id, revision: "v1", synced: originalBody,
+                                             syncedTitle: remote.title))
+    let renamed = try library.rename(id, title: "Local/Title")
+    var link = try #require(library.googleLink(renamed))
+    #expect(link.pendingTitle == "Local/Title")
+    #expect(link.synced != remote.signature)
+    #expect(!link.hasTitleConflict(remoteTitle: remote.title, revision: "v2"))
+    let adoptedTitle = link.recordPull(from: remote, revision: "v2")
+    try library.setGoogleLink(renamed, link, adoptingTitle: adoptedTitle)
+    #expect(try library.title(renamed) == remote.title)
+    #expect(library.googleLink(renamed)?.dirty == false)
+}
 
 private final class MockGoogle: @unchecked Sendable {
     let process = Process()

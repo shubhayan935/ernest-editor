@@ -16,23 +16,55 @@ public struct GoogleLink: Equatable, Sendable {
     public var tab: String
     public var revision: String
     public var synced: String
-    public var dirty: Bool
+    public var bodyDirty: Bool
+    public var pendingTitle: String?
+    public var syncedTitle: String?
+    public var dirty: Bool { bodyDirty || pendingTitle != nil }
 
-    public init(document: String, tab: String, revision: String, synced: String, dirty: Bool = false) {
+    public init(document: String, tab: String, revision: String, synced: String, dirty: Bool = false, syncedTitle: String? = nil) {
         self.document = document
         self.tab = tab
         self.revision = revision
         self.synced = synced
-        self.dirty = dirty
+        self.bodyDirty = dirty
+        self.syncedTitle = syncedTitle
     }
 
     init?(_ value: Any?) {
         guard let value = value as? [String: Any], let document = value["document"] as? String else { return nil }
         self.init(document: document, tab: value["tab"] as? String ?? "", revision: value["revision"] as? String ?? "",
-                  synced: value["synced"] as? String ?? "", dirty: value["dirty"] as? Bool ?? false)
+                  synced: value["synced"] as? String ?? "", dirty: value["dirty"] as? Bool ?? false,
+                  syncedTitle: value["syncedTitle"] as? String)
+        pendingTitle = value["pendingTitle"] as? String
+        bodyDirty = value["bodyDirty"] as? Bool ?? (dirty && pendingTitle == nil)
     }
 
-    var json: [String: Any] { ["document": document, "tab": tab, "revision": revision, "synced": synced, "dirty": dirty] }
+    var json: [String: Any] {
+        var value: [String: Any] = ["document": document, "tab": tab, "revision": revision, "synced": synced, "dirty": dirty]
+        value["bodyDirty"] = bodyDirty
+        value["pendingTitle"] = pendingTitle
+        value["syncedTitle"] = syncedTitle
+        return value
+    }
+
+    public func needsBodyPush(signature: String, overwrite: Bool) -> Bool {
+        (bodyDirty && signature != synced) || (overwrite && (bodyDirty || pendingTitle == nil))
+    }
+
+    public func hasTitleConflict(remoteTitle: String, revision remoteRevision: String) -> Bool {
+        guard let pendingTitle, remoteTitle != pendingTitle else { return false }
+        return syncedTitle.map { remoteTitle != $0 } ?? (remoteRevision != revision)
+    }
+
+    public mutating func recordPull(from tab: GoogleDocTab, revision: String, preservingLocalTitle: Bool = false) -> String? {
+        let adoptTitle = !preservingLocalTitle && (pendingTitle != nil || syncedTitle.map { $0 != tab.title } == true)
+        self.revision = revision
+        synced = tab.signature
+        syncedTitle = tab.title
+        if !preservingLocalTitle { pendingTitle = nil }
+        bodyDirty = false
+        return adoptTitle ? tab.title : nil
+    }
 }
 
 public enum LibraryError: LocalizedError {
@@ -93,6 +125,27 @@ public struct Library {
         try JSONSerialization.data(withJSONObject: data, options: [.sortedKeys]).write(to: sidecar(file), options: .atomic)
     }
 
+    private func displayTitle(_ file: URL, metadata: [String: Any]) -> String {
+        metadata["title"] as? String ?? file.deletingPathExtension().lastPathComponent
+    }
+
+    public func title(_ id: String) throws -> String {
+        let file = try url(id)
+        guard fm.fileExists(atPath: file.path) else { throw LibraryError.invalidPage }
+        return displayTitle(file, metadata: metadata(file))
+    }
+
+    private func setTitle(_ title: String, for file: URL, pendingGoogleTitle: Bool = false) throws {
+        var value = metadata(file)
+        let override = title == file.deletingPathExtension().lastPathComponent ? nil : title
+        if pendingGoogleTitle, var link = GoogleLink(value["googleDoc"]), !link.tab.isEmpty {
+            link.pendingTitle = title
+            value["googleDoc"] = link.json
+        } else if (value["title"] as? String) == override { return }
+        value["title"] = override
+        try saveMetadata(value, file)
+    }
+
     public func pages() -> [Page] {
         let keys: [URLResourceKey] = [.isRegularFileKey, .creationDateKey, .contentModificationDateKey]
         guard let files = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)
@@ -101,23 +154,29 @@ public struct Library {
             guard let file = item as? URL, file.pathExtension.lowercased() == "md",
                   let properties = try? file.resourceValues(forKeys: Set(keys)),
                   properties.isRegularFile == true else { return nil }
+            let value = metadata(file)
             return Page(id: String(file.path.dropFirst(root.path.count + 1)),
-                        title: file.deletingPathExtension().lastPathComponent,
+                        title: displayTitle(file, metadata: value),
                         edited: properties.contentModificationDate ?? .distantPast,
                         created: properties.creationDate ?? .distantPast,
-                        todo: metadata(file)["todo"] as? Bool ?? false)
+                        todo: value["todo"] as? Bool ?? false)
         }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
     @discardableResult
-    public func create(title: String = "Untitled", parent: String? = nil, markdown: String = "",
+    public func create(title: String? = nil, parent: String? = nil, markdown: String = "",
                        sourceDirectory: URL? = nil) throws -> String {
         let directory = try parent.map { try url($0).deletingPathExtension() } ?? root
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
-        let file = availableFile(in: directory, title: clean(title))
+        let file = availableFile(in: directory, title: clean(title ?? "Untitled"))
         let id = String(file.path.dropFirst(root.path.count + 1))
         let imported = try sourceDirectory.map { try importImages(in: markdown, from: $0, page: id) } ?? markdown
         try Data(prepareImages(in: imported, page: id).utf8).write(to: file, options: [.atomic])
+        do { if let title { try setTitle(title, for: file) } }
+        catch {
+            try? fm.removeItem(at: file)
+            throw error
+        }
         return id
     }
 
@@ -274,6 +333,7 @@ public struct Library {
         }
         result["revision"] = try revision(of: result)
         result["id"] = id
+        result["title"] = displayTitle(file, metadata: result)
         return result
     }
 
@@ -303,6 +363,7 @@ public struct Library {
                 let copy = availableFile(in: folder, title: title)
                 var backup = disk
                 backup.removeValue(forKey: "googleDoc")
+                if let title = disk["title"] as? String { backup["title"] = title + " (disk conflict)" }
                 try write(disk, markdown: onDisk ?? "", metadata: backup, to: copy, writeBody: true)
                 conflictCopy = String(copy.path.dropFirst(root.path.count + 1))
             }
@@ -363,11 +424,14 @@ public struct Library {
         (try? url(id)).flatMap { GoogleLink(metadata($0)["googleDoc"]) }
     }
 
-    public func setGoogleLink(_ id: String, _ link: GoogleLink?) throws {
+    public func setGoogleLink(_ id: String, _ link: GoogleLink?, adoptingTitle title: String? = nil) throws {
         let file = try url(id)
         guard fm.fileExists(atPath: file.path) else { throw LibraryError.invalidPage }
         var value = metadata(file)
         value["googleDoc"] = link?.json
+        if let title {
+            value["title"] = title == file.deletingPathExtension().lastPathComponent ? nil : title
+        }
         try saveMetadata(value, file)
     }
 
@@ -389,19 +453,36 @@ public struct Library {
 
     public func rename(_ id: String, title: String) throws -> String {
         let file = try url(id)
-        let title = clean(title)
-        if file.deletingPathExtension().lastPathComponent == title { return id }
-        return try move(file, to: availableFile(in: file.deletingLastPathComponent(), title: title))
+        guard fm.fileExists(atPath: file.path) else { throw LibraryError.invalidPage }
+        let current = displayTitle(file, metadata: metadata(file))
+        if current == title { return id }
+        let safe = clean(title)
+        let sameLocation = file.deletingPathExtension().lastPathComponent == safe || clean(current) == safe
+        let target = sameLocation ? file : availableFile(in: file.deletingLastPathComponent(), title: safe)
+        return try rename(file, to: target, title: title)
     }
 
-    public func rename(_ id: String, to destination: String) throws -> String {
+    public func rename(_ id: String, to destination: String, title: String? = nil) throws -> String {
         let file = try url(id)
         let target = try url(destination)
         guard fm.fileExists(atPath: file.path),
               file.deletingLastPathComponent() == target.deletingLastPathComponent() else { throw LibraryError.invalidPage }
-        if id == destination { return id }
-        guard pageFiles(for: target).allSatisfy({ !fm.fileExists(atPath: $0.path) }) else { throw LibraryError.occupiedPage }
-        return try move(file, to: target)
+        if id != destination {
+            guard pageFiles(for: target).allSatisfy({ !fm.fileExists(atPath: $0.path) }) else { throw LibraryError.occupiedPage }
+        }
+        return try rename(file, to: target, title: title)
+    }
+
+    private func rename(_ file: URL, to target: URL, title: String?) throws -> String {
+        let changedTitle = title.map { $0 != displayTitle(file, metadata: metadata(file)) } ?? false
+        if file != target { try move(file, to: target) }
+        do {
+            if let title { try setTitle(title, for: target, pendingGoogleTitle: changedTitle) }
+        } catch {
+            if file != target { try? move(target, to: file) }
+            throw error
+        }
+        return String(target.path.dropFirst(root.path.count + 1))
     }
 
     public func restore(_ id: String, fromTrash bundle: URL) throws {
@@ -473,7 +554,7 @@ public struct Library {
         return file
     }
 
-    private func move(_ file: URL, to target: URL) throws -> String {
+    private func move(_ file: URL, to target: URL) throws {
         let canvases = canvasFiles(for: file).map { canvas in
             let suffix = canvas.lastPathComponent.dropFirst(file.lastPathComponent.count + 1)
             return (canvas, target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent)\(suffix)"))
@@ -481,7 +562,6 @@ public struct Library {
         let files = [(file, target), (sidecar(file), sidecar(target)), (file.deletingPathExtension(), target.deletingPathExtension())]
             + canvases
         try moveItems(files.filter { fm.fileExists(atPath: $0.0.path) })
-        return String(target.path.dropFirst(root.path.count + 1))
     }
 
     private func moveItems(_ items: [(URL, URL)]) throws {

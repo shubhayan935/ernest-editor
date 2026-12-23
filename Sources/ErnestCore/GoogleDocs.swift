@@ -205,6 +205,10 @@ public enum GoogleDocs {
         return find(tabs)
     }
 
+    public static func tabTitleRequest(tab: String, title: String) -> [String: Any] {
+        ["updateDocumentTabProperties": ["tabProperties": ["tabId": tab, "title": title], "fields": "title"]]
+    }
+
     static func escape(_ text: String) -> String {
         var result = ""
         for character in text {
