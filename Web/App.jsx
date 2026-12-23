@@ -558,7 +558,7 @@ function App() {
     session.current = snapshot(editor, session.comments, editor.storage.canvas.data)
   }
   async function reloadFromDisk(changedID) {
-    if (!changedID) await refresh()
+    await refresh()
     const session = state.current
     const { id, opening } = session
     if (!id || (changedID && changedID !== id)) return
@@ -567,9 +567,15 @@ function App() {
     const current = session.current
     const doc = await send('openPage', { id })
     if (id === session.id && opening === session.opening && current === session.current &&
-        !session.dirty && !session.pendingSave && !session.saving && doc.revision !== session.diskRevision) {
-      session.discardedHistory.set(id, doc.revision)
-      loadPage(id, doc)
+        !session.dirty && !session.pendingSave && !session.saving) {
+      if (doc.revision !== session.diskRevision) {
+        session.discardedHistory.set(id, doc.revision)
+        loadPage(id, doc)
+      } else if (doc.title !== session.savedTitle) {
+        const previousTitle = session.savedTitle
+        session.savedTitle = doc.title
+        setTitle(current => current === previousTitle ? doc.title : current)
+      }
     }
   }
   function assignTabs(next) {

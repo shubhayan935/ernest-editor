@@ -55,6 +55,10 @@ public struct GoogleLink: Equatable, Sendable {
         guard let pendingTitle, remoteTitle != pendingTitle else { return false }
         return syncedTitle.map { remoteTitle != $0 } ?? (remoteRevision != revision)
     }
+
+    public func changesToPull(from tab: GoogleDocTab, revision: String) -> (title: Bool, body: Bool) {
+        (hasTitleConflict(remoteTitle: tab.title, revision: revision), tab.signature != synced)
+    }
 }
 
 public enum LibraryError: LocalizedError {
@@ -414,11 +418,14 @@ public struct Library {
         (try? url(id)).flatMap { GoogleLink(metadata($0)["googleDoc"]) }
     }
 
-    public func setGoogleLink(_ id: String, _ link: GoogleLink?) throws {
+    public func setGoogleLink(_ id: String, _ link: GoogleLink?, adoptingTitle title: String? = nil) throws {
         let file = try url(id)
         guard fm.fileExists(atPath: file.path) else { throw LibraryError.invalidPage }
         var value = metadata(file)
         value["googleDoc"] = link?.json
+        if let title {
+            value["title"] = title == file.deletingPathExtension().lastPathComponent ? nil : title
+        }
         try saveMetadata(value, file)
     }
 

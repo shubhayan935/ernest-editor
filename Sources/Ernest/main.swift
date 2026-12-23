@@ -86,6 +86,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         googleSync.pulled = { [weak self] page in
             guard let self, let web = window?.contentView as? WKWebView else { return }
             indexedAt[page] = nil
+            if todoPage == page { rebuildStatus() }
             send("remoteChange", page, to: web)
         }
         googleSync.resume()

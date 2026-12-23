@@ -191,6 +191,38 @@ private func documentTab(_ content: [[String: Any]]) -> [String: Any] {
     #expect(!link.hasTitleConflict(remoteTitle: remote.title, revision: after.revision))
 }
 
+@Test func keepingTheRemoteTitleLeavesCanvasMarkdownAndDataIntact() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let id = try library.create(title: "Original")
+    let canvas = UUID().uuidString
+    let markdown = "Hello\n\n<!-- ernest:canvas \(canvas) -->\n"
+    try library.save(id, markdown: markdown, previous: nil, sidecars: ["canvases": [canvas: ["nodes": []]]])
+    let body = documentTab([paragraph("Hello", 1)])
+    let remote = GoogleDocs.convert(body, tabID: "t.0", title: "Remote/Title", document: "doc", children: [])
+    let synced = DocBlocks.signature(DocBlocks.parse(markdown))
+    #expect(synced == remote.signature)
+    try library.setGoogleLink(id, GoogleLink(document: "doc", tab: remote.id, revision: "v1", synced: synced, syncedTitle: "Original"))
+    let renamed = try library.rename(id, title: "Local/Title")
+    let before = try library.read(renamed)
+
+    var link = try #require(library.googleLink(renamed))
+    let changes = link.changesToPull(from: remote, revision: "v2")
+    #expect(changes.title)
+    #expect(!changes.body)
+    link.pendingTitle = nil
+    link.syncedTitle = remote.title
+    try library.setGoogleLink(renamed, link, adoptingTitle: remote.title)
+
+    let after = try library.read(renamed)
+    #expect(after["title"] as? String == remote.title)
+    #expect(after["markdown"] as? String == markdown)
+    #expect(after["revision"] as? String == before["revision"] as? String)
+    #expect((after["canvases"] as? [String: Any])?[canvas] != nil)
+    #expect(library.googleLink(renamed)?.pendingTitle == nil)
+}
+
 private final class MockGoogle: @unchecked Sendable {
     let process = Process()
     let base: String

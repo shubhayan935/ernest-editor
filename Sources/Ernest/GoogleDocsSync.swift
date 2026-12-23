@@ -291,7 +291,7 @@ final class GoogleDocsSync {
         guard var link = library.googleLink(page) else { return }
         set(page, .syncing)
         do {
-            let before = try library.read(page)["markdown"] as? String
+            let before = try library.markdown(page)
             let json = try await client.documentJSON(link.document)
             let doc = GoogleDocs.parse(json)
             func find(_ tabs: [GoogleDocTab]) -> GoogleDocTab? {
@@ -299,26 +299,29 @@ final class GoogleDocsSync {
                 return nil
             }
             guard let tab = find(doc.tabs) ?? (link.tab.isEmpty ? doc.tabs.first : nil) else { throw GoogleDocsClientError.noAccess }
-            let keepRemoteTitle = link.hasTitleConflict(remoteTitle: tab.title, revision: doc.revision)
+            let changes = link.changesToPull(from: tab, revision: doc.revision)
             let pendingTitle = link.pendingTitle
-            var images: [URL: String] = [:]
-            for url in Set(tab.images.values) {
-                if let (data, type) = try? await client.image(url), !data.isEmpty, data.count <= GoogleDocsImport.maxImageBytes {
-                    images[url] = try library.storeImage(ImageAsset(data: data, type: type), for: page)
+            if changes.body {
+                var images: [URL: String] = [:]
+                for url in Set(tab.images.values) {
+                    if let (data, type) = try? await client.image(url), !data.isEmpty, data.count <= GoogleDocsImport.maxImageBytes {
+                        images[url] = try library.storeImage(ImageAsset(data: data, type: type), for: page)
+                    }
                 }
+                let links = library.googleLinks()
+                let markdown = GoogleDocsImport.markdown(tab, images: images) { document, tab in
+                    links.filter { $0.value.document == document && (tab == nil || $0.value.tab == tab) }.keys.min { $0.count < $1.count }
+                }
+                _ = try library.save(page, markdown: markdown, previous: before, sidecars: [:])
             }
-            let links = library.googleLinks()
-            let markdown = GoogleDocsImport.markdown(tab, images: images) { document, tab in
-                links.filter { $0.value.document == document && (tab == nil || $0.value.tab == tab) }.keys.min { $0.count < $1.count }
-            }
-            _ = try library.save(page, markdown: markdown, previous: before, sidecars: [:])
             link = library.googleLink(page) ?? link
             link.revision = doc.revision
             link.synced = tab.signature
             link.syncedTitle = tab.title
-            if keepRemoteTitle, link.pendingTitle == pendingTitle { link.pendingTitle = nil }
-            link.bodyDirty = false
-            try library.setGoogleLink(page, link)
+            let adoptTitle = changes.title && link.pendingTitle == pendingTitle
+            if adoptTitle { link.pendingTitle = nil }
+            if changes.body { link.bodyDirty = false }
+            try library.setGoogleLink(page, link, adoptingTitle: adoptTitle ? tab.title : nil)
             pending.remove(page)
             set(page, .synced)
             if link.dirty { enqueue(page) }
