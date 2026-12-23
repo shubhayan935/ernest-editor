@@ -102,6 +102,32 @@ Last line
     #expect(deletes.count == 1 && deletes[0]["startIndex"] as? Int == 7 && deletes[0]["endIndex"] as? Int == 13)
 }
 
+@Test func aTitleOnlyRenameDoesNotPushAnImportedBodyThatCannotRoundTrip() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    var indented = paragraph("Indented", 1)
+    var contents = try #require(indented["paragraph"] as? [String: Any])
+    contents["paragraphStyle"] = ["indentStart": ["magnitude": 36.0, "unit": "PT"] as [String: Any]]
+    indented["paragraph"] = contents
+    let tab = GoogleDocs.convert(documentTab([indented]), tabID: "t.0", title: "Original", document: "doc", children: [])
+    let doc = GoogleDoc(id: "doc", title: "Original", tabs: [tab])
+    let page = try GoogleDocsImport.write(GoogleDocsBundle(root: doc, linked: [], images: [:]), parent: nil, to: library)
+    let renamed = try library.rename(page, title: "New/Title")
+    let link = try #require(library.googleLink(renamed))
+    let localSignature = DocBlocks.signature(DocBlocks.parse(try library.markdown(renamed)))
+    #expect(localSignature != link.synced)
+    #expect(link.dirty)
+    #expect(link.pendingTitle == "New/Title")
+    #expect(!link.needsBodyPush(signature: localSignature, overwrite: false))
+    #expect(!link.needsBodyPush(signature: localSignature, overwrite: true))
+
+    var bodyEdited = link
+    bodyEdited.bodyDirty = true
+    try library.setGoogleLink(renamed, bodyEdited)
+    #expect(try #require(library.googleLink(renamed)).needsBodyPush(signature: localSignature, overwrite: false))
+}
+
 private func paragraph(_ text: String, _ start: Int) -> [String: Any] {
     let end = start + text.utf16.count + 1
     return ["startIndex": start, "endIndex": end, "paragraph": ["elements": [

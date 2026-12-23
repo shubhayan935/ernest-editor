@@ -58,13 +58,17 @@ final class GoogleDocsSync {
 
     func edited(_ page: String) {
         guard var link = library().googleLink(page) else { return }
+        if !link.bodyDirty {
+            link.bodyDirty = true
+            try? library().setGoogleLink(page, link)
+        }
+        enqueue(page)
+    }
+
+    func enqueue(_ page: String) {
         let now = Date()
         lastEdit[page] = now
         if firstEdit[page] == nil { firstEdit[page] = now }
-        if !link.dirty {
-            link.dirty = true
-            try? library().setGoogleLink(page, link)
-        }
         pending.insert(page)
         if states[page] != .paused { schedule(page) }
     }
@@ -222,8 +226,9 @@ final class GoogleDocsSync {
             let blocks = DocBlocks.parse(markdown, link: GoogleDocsImport.linkResolver(library.googleLinks(), document: link.document))
             let signature = DocBlocks.signature(blocks)
             let pendingTitle = link.pendingTitle
+            let syncBody = link.needsBodyPush(signature: signature, overwrite: overwrite)
             var revision = link.revision
-            if signature != link.synced || overwrite || pendingTitle != nil {
+            if syncBody || pendingTitle != nil {
                 let json = try await client.documentJSON(link.document)
                 guard let body = GoogleDocs.tabJSON(json, id: link.tab)?["documentTab"] as? [String: Any] else {
                     throw GoogleDocsClientError.noAccess
@@ -233,7 +238,7 @@ final class GoogleDocsSync {
                     throw GoogleDocsClientError.conflict
                 }
                 var requests: [[String: Any]] = []
-                if signature != link.synced || overwrite {
+                if syncBody {
                     let edit = GoogleDocsEdit(tab: body, tabID: link.tab, to: blocks)
                     let images: [String: String]
                     (images, uploaded) = try await uploadImages(Set(edit.images))
@@ -247,9 +252,9 @@ final class GoogleDocsSync {
             let page = renamed(page)
             link = library.googleLink(page) ?? link
             link.revision = revision
-            link.synced = signature
+            if syncBody { link.synced = signature }
             if link.pendingTitle == pendingTitle { link.pendingTitle = nil }
-            link.dirty = link.pendingTitle != nil || (lastEdit[page] ?? .distantPast) > started
+            if (lastEdit[page] ?? .distantPast) <= started { link.bodyDirty = false }
             try library.setGoogleLink(page, link)
             lastPush[page] = Date()
             backoff[page] = nil
@@ -296,11 +301,11 @@ final class GoogleDocsSync {
             link = library.googleLink(page) ?? link
             link.revision = doc.revision
             link.synced = tab.signature
-            link.dirty = link.pendingTitle != nil
+            link.bodyDirty = false
             try library.setGoogleLink(page, link)
             pending.remove(page)
             set(page, .synced)
-            if link.dirty { edited(page) }
+            if link.dirty { enqueue(page) }
             pulled(page)
         } catch {
             set(page, .paused, (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)

@@ -16,15 +16,16 @@ public struct GoogleLink: Equatable, Sendable {
     public var tab: String
     public var revision: String
     public var synced: String
-    public var dirty: Bool
+    public var bodyDirty: Bool
     public var pendingTitle: String?
+    public var dirty: Bool { bodyDirty || pendingTitle != nil }
 
     public init(document: String, tab: String, revision: String, synced: String, dirty: Bool = false) {
         self.document = document
         self.tab = tab
         self.revision = revision
         self.synced = synced
-        self.dirty = dirty
+        self.bodyDirty = dirty
     }
 
     init?(_ value: Any?) {
@@ -32,12 +33,18 @@ public struct GoogleLink: Equatable, Sendable {
         self.init(document: document, tab: value["tab"] as? String ?? "", revision: value["revision"] as? String ?? "",
                   synced: value["synced"] as? String ?? "", dirty: value["dirty"] as? Bool ?? false)
         pendingTitle = value["pendingTitle"] as? String
+        bodyDirty = value["bodyDirty"] as? Bool ?? (dirty && pendingTitle == nil)
     }
 
     var json: [String: Any] {
         var value: [String: Any] = ["document": document, "tab": tab, "revision": revision, "synced": synced, "dirty": dirty]
+        value["bodyDirty"] = bodyDirty
         value["pendingTitle"] = pendingTitle
         return value
+    }
+
+    public func needsBodyPush(signature: String, overwrite: Bool) -> Bool {
+        (bodyDirty && signature != synced) || (overwrite && (bodyDirty || pendingTitle == nil))
     }
 }
 
@@ -114,7 +121,6 @@ public struct Library {
         let override = title == file.deletingPathExtension().lastPathComponent ? nil : title
         if pendingGoogleTitle, var link = GoogleLink(value["googleDoc"]), !link.tab.isEmpty {
             link.pendingTitle = title
-            link.dirty = true
             value["googleDoc"] = link.json
         } else if (value["title"] as? String) == override { return }
         value["title"] = override

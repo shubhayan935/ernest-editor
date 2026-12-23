@@ -390,7 +390,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
             }
             let title = try library.title(target)
             if target != page { googleSync.moved(page, to: target) }
-            if title != oldTitle, library.googleLink(target)?.pendingTitle != nil { googleSync.edited(target) }
+            if title != oldTitle, library.googleLink(target)?.pendingTitle != nil { googleSync.enqueue(target) }
             if let pinned = todoPage {
                 let prefix = String(page.dropLast(3)) + "/"
                 if pinned == page {
