@@ -299,32 +299,22 @@ final class GoogleDocsSync {
                 return nil
             }
             guard let tab = find(doc.tabs) ?? (link.tab.isEmpty ? doc.tabs.first : nil) else { throw GoogleDocsClientError.noAccess }
-            let changes = link.changesToPull(from: tab, revision: doc.revision)
-            let pendingTitle = link.pendingTitle
-            if changes.body {
-                var images: [URL: String] = [:]
-                for url in Set(tab.images.values) {
-                    if let (data, type) = try? await client.image(url), !data.isEmpty, data.count <= GoogleDocsImport.maxImageBytes {
-                        images[url] = try library.storeImage(ImageAsset(data: data, type: type), for: page)
-                    }
+            var images: [URL: String] = [:]
+            for url in Set(tab.images.values) {
+                if let (data, type) = try? await client.image(url), !data.isEmpty, data.count <= GoogleDocsImport.maxImageBytes {
+                    images[url] = try library.storeImage(ImageAsset(data: data, type: type), for: page)
                 }
-                let links = library.googleLinks()
-                let markdown = GoogleDocsImport.markdown(tab, images: images) { document, tab in
-                    links.filter { $0.value.document == document && (tab == nil || $0.value.tab == tab) }.keys.min { $0.count < $1.count }
-                }
-                _ = try library.save(page, markdown: markdown, previous: before, sidecars: [:])
             }
+            let links = library.googleLinks()
+            let markdown = GoogleDocsImport.markdown(tab, images: images) { document, tab in
+                links.filter { $0.value.document == document && (tab == nil || $0.value.tab == tab) }.keys.min { $0.count < $1.count }
+            }
+            _ = try library.save(page, markdown: markdown, previous: before, sidecars: [:])
             link = library.googleLink(page) ?? link
-            link.revision = doc.revision
-            link.synced = tab.signature
-            link.syncedTitle = tab.title
-            let adoptTitle = changes.title && link.pendingTitle == pendingTitle
-            if adoptTitle { link.pendingTitle = nil }
-            if changes.body { link.bodyDirty = false }
-            try library.setGoogleLink(page, link, adoptingTitle: adoptTitle ? tab.title : nil)
+            link.recordPull(from: tab, revision: doc.revision)
+            try library.setGoogleLink(page, link, adoptingTitle: tab.title)
             pending.remove(page)
             set(page, .synced)
-            if link.dirty { enqueue(page) }
             pulled(page)
         } catch {
             set(page, .paused, (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
