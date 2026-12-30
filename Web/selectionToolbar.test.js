@@ -27,6 +27,14 @@ test('the selection count includes all selected spaces but no unselected text', 
   editor.destroy()
 })
 
+test('the selection count treats emoji and combining sequences as single characters', () => {
+  const text = '👍 👩‍💻 e\u0301'
+  const editor = createEditor(text)
+  editor.commands.setTextSelection({ from: 1, to: text.length + 1 })
+  assert.deepEqual(selectedTextCounts(editor.state), { words: 3, characters: 5 })
+  editor.destroy()
+})
+
 test('the selection count treats hard breaks and paragraph boundaries as single characters', () => {
   const editor = createEditor('unused')
   const { paragraph, hardBreak } = editor.schema.nodes

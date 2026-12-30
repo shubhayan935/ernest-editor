@@ -8,13 +8,16 @@ export const blockStyles = blocks
 
 const wrapperStyle = { bulletList: 'block5', orderedList: 'block6', taskList: 'block4', blockquote: 'block7', callout: 'block9' }
 const isListItem = node => ['listItem', 'taskItem'].includes(node.type.name)
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
 export const isMathBlockSelection = selection => selection instanceof NodeSelection && selection.node.type.name === 'mathBlock'
 
 export function selectedTextCounts({ doc, selection }) {
   if (!(selection instanceof TextSelection) || selection.empty || selection.to > doc.content.size) return null
   const text = doc.textBetween(selection.from, selection.to, '\n', node => node.type.name === 'hardBreak' ? '\n' : '')
-  return { words: (text.match(/\S+/g) ?? []).length, characters: text.length }
+  let characters = 0
+  for (const _ of graphemes.segment(text)) characters++
+  return { words: (text.match(/\S+/g) ?? []).length, characters }
 }
 
 function selectedTextBlocks({ doc, selection }) {
