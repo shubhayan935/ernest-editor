@@ -83,7 +83,7 @@ export function OutlineSidebar({ open, points, activePoint, width, maxWidth, res
   }
 
   return <div className="outline-shell">
-    <aside className="outline-sidebar" aria-label="Outline" inert={!open}>
+    <aside className="outline-sidebar" aria-label="Outline" tabIndex={-1} inert={!open}>
       <div className="outline-resize" role="separator" tabIndex={0} aria-label="Resize outline" aria-orientation="vertical"
         aria-valuemin={outlineMinWidth} aria-valuemax={maxWidth} aria-valuenow={width}
         onPointerDown={startResize} onLostPointerCapture={stopResize}

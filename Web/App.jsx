@@ -543,9 +543,13 @@ function App() {
     if (!session.id || !from.length) return false
     const to = redo ? session.past : session.future
     const canvasFocused = document.activeElement?.closest('.diagram')
+    const focusedOutline = document.activeElement?.closest('.outline-sidebar')
     to.push(session.current)
     const value = from.pop()
-    apply(value)
+    if (focusedOutline) {
+      flushSync(() => apply(value))
+      if (!focusedOutline.contains(document.activeElement)) focusedOutline.focus({ preventScroll: true })
+    } else apply(value)
     session.editAt = 0
     session.dirty = true
     persist()?.catch(() => {})
