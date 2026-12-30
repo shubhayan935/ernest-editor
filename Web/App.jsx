@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
-import { NodeSelection, TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, Selection, TextSelection } from '@tiptap/pm/state'
 import { native } from './bridge'
 import { canAnchorComment, commentAtCaret, commentDraftAnchor } from './annotations'
 import { blockElements, installBlockDrag } from './blockDrag'
@@ -17,6 +18,7 @@ import { noteKey, pasteSingleLineNote, singleLineNote } from './noteKeys'
 import { findTextMatches, pageFindKey } from './pageFind'
 import { createPageHistory } from './pageHistory'
 import { compactHistory, isTypingChange, recordEdit, takeEditTiming } from './saveHistory'
+import { createTabScroll } from './tabScroll'
 import { showHoverTooltips } from './tooltips'
 import { colors, isPageOrChild, mapCommentRange, menuPosition, names, pageBreadcrumbs, parentOf, removePageFromTrail, reorderTabs, slashMenuPosition, snapshot, splitSearch, tabCycleTarget, todoDropPage } from './model'
 import { animatePositions, capturePositions } from './motion'
@@ -110,6 +112,8 @@ function App() {
   const state = useRef({ id: '', past: [], future: [], comments: [], loading: false, current: null, closed: [], trail: [], trailIndex: -1, editAt: 0, opening: 0, discardedHistory: new Map() })
   const pageHistory = useRef(null)
   pageHistory.current ??= createPageHistory()
+  const tabScroll = useRef(null)
+  tabScroll.current ??= createTabScroll()
   const app = useRef({})
   const titleInput = useRef(null)
   const feedbackInput = useRef(null)
@@ -390,7 +394,7 @@ function App() {
           session.id = recovered
           if (session.pendingSave) session.pendingSave.id = recovered
           session.trail = session.trail.map(replace)
-          assignTabs((session.tabs ?? []).map(replace))
+          assignTabs((session.tabs ?? []).map(replace), replace)
           session.savedTitle = names(recovered).at(-1)
           setActive(recovered); setTitle(session.savedTitle)
           localStorage.setItem('lastPage', recovered)
@@ -540,7 +544,18 @@ function App() {
     }
     if (request !== session.opening) return
     const old = session.id
-    loadPage(id, doc)
+    tabScroll.current.show(scroller.current, old, id, () => flushSync(() => loadPage(id, doc)), () => {
+      if (options.title && titleInput.current) {
+        titleInput.current.focus({ preventScroll: true })
+        titleInput.current.select()
+      } else if (options.focus !== false) {
+        const { view } = editor
+        const { doc, selection, tr } = view.state
+        const start = Selection.atStart(doc)
+        if (!selection.eq(start)) view.dispatch(tr.setSelection(start))
+        view.focus()
+      }
+    })
     const list = session.tabs ?? []
     const next = list.includes(id) ? list : options.newTab || !old ? [...list, id] :
       list.includes(old) ? list.map(item => item === old ? id : item) : [...list, id]
@@ -550,11 +565,6 @@ function App() {
       session.trailIndex = session.trail.length - 1
     }
     if (!id.startsWith('feedback/')) localStorage.setItem('lastPage', id)
-    if (options.title) requestAnimationFrame(() => { titleInput.current?.focus(); titleInput.current?.setSelectionRange(0, titleInput.current.value.length) })
-    else if (options.focus !== false) {
-      scroller.current?.scrollTo(0, 0)
-      editor.commands.focus('start')
-    }
     if (options.passage) selectMatch(findTextMatches(editor.state.doc, options.passage)[0])
   }
   function loadPage(id, doc) {
@@ -595,8 +605,9 @@ function App() {
       }
     }
   }
-  function assignTabs(next) {
+  function assignTabs(next, replace) {
     tabPositions.current ??= capturePositions(tabElements(), 'left')
+    tabScroll.current.retain(next, replace)
     state.current.tabs = next
     setTabs(next)
     localStorage.setItem('openTabs', JSON.stringify(next))
@@ -641,7 +652,7 @@ function App() {
       const replace = item => item === id ? next : isPageOrChild(item, id) ? next.slice(0, -3) + item.slice(id.length - 3) : item
       session.trail = session.trail.map(replace)
       session.closed = session.closed.map(replace)
-      assignTabs((session.tabs ?? []).map(replace))
+      assignTabs((session.tabs ?? []).map(replace), replace)
       setPin(current => replace(current ?? ''))
       if (isPageOrChild(session.id, id)) {
         session.id = replace(session.id)
