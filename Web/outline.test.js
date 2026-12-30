@@ -51,6 +51,14 @@ test('only when all three panels cannot fit, collapse the least recently opened'
   assert.equal(fitOutlinePanels(560, 183, { ...open, outline: false }, []), null)
 })
 
+test('panel fitting skips comments while an unsent draft is open', () => {
+  const open = { sidebar: true, comments: true, outline: true }
+  assert.equal(fitOutlinePanels(900, 224, open, ['comments', 'sidebar', 'outline'], true), 'sidebar')
+  assert.equal(fitOutlinePanels(900, 224, open, ['comments', 'outline', 'sidebar'], true), 'outline')
+  assert.equal(fitOutlinePanels(900, 224, open, ['comments'], true), 'sidebar')
+  assert.equal(fitOutlinePanels(900, 0, { ...open, sidebar: false }, ['comments', 'outline'], true), null)
+})
+
 test('passage links coexist with comments and other points, follow text edits, and relink or unlink independently', () => {
   const editor = new Editor({ element: null, extensions: [...markdownExtensions, ...annotationExtensions], content: 'one two three', contentType: 'markdown' })
   let state = EditorState.create({ doc: editor.state.doc, plugins: editor.extensionManager.plugins })

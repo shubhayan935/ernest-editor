@@ -3,10 +3,11 @@ export const outlineDefaultWidth = 260
 export const outlineCommentSpace = 184
 const draftWidth = 400
 
-export function fitOutlinePanels(width, leftWidth, open, order) {
+export function fitOutlinePanels(width, leftWidth, open, order, composingComment = false) {
   if (!open.sidebar || !open.comments || !open.outline ||
       width >= leftWidth + draftWidth + outlineCommentSpace + outlineMinWidth) return null
-  return order.find(panel => open[panel]) ?? 'comments'
+  return order.find(panel => open[panel] && !(composingComment && panel === 'comments')) ??
+    (composingComment ? 'sidebar' : 'comments')
 }
 
 export function outlineWidthLimit(width, leftWidth, comments) {

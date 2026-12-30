@@ -154,12 +154,9 @@ function App() {
   useLayoutEffect(() => {
     const collapse = fitOutlinePanels(viewportWidth, leftWidth, {
       sidebar: leftWidth > 0, comments: commentPaneOpen, outline: outlineOpen,
-    }, panelOrder.current)
+    }, panelOrder.current, composingComment)
     if (collapse === 'sidebar') { showSidebar(false); setPeek(false) }
-    if (collapse === 'comments') {
-      setShowComments(false)
-      if (composingComment) setOverlay('')
-    }
+    if (collapse === 'comments') setShowComments(false)
     if (collapse === 'outline') closeOutline()
   }, [viewportWidth, leftWidth, commentPaneOpen, outlineOpen, composingComment])
   useEffect(() => {
