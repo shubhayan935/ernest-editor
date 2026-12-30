@@ -11,6 +11,12 @@ const isListItem = node => ['listItem', 'taskItem'].includes(node.type.name)
 
 export const isMathBlockSelection = selection => selection instanceof NodeSelection && selection.node.type.name === 'mathBlock'
 
+export function selectedTextCounts({ doc, selection }) {
+  if (!(selection instanceof TextSelection) || selection.empty || selection.to > doc.content.size) return null
+  const text = doc.textBetween(selection.from, selection.to, '\n', node => node.type.name === 'hardBreak' ? '\n' : '')
+  return { words: (text.match(/\S+/g) ?? []).length, characters: text.length }
+}
+
 function selectedTextBlocks({ doc, selection }) {
   const blocks = []
   doc.nodesBetween(selection.from, selection.to, (node, pos) => {
@@ -171,15 +177,24 @@ export function observeSelectionToolbar(editorView, toolbar, layout) {
     }
     const { from, to } = selection
     const bounds = math ? editorView.nodeDOM(from)?.getBoundingClientRect() : null
-    const scrollBounds = bounds && layout[0]?.getBoundingClientRect()
-    if (scrollBounds && (bounds.bottom <= scrollBounds.top || bounds.top >= scrollBounds.bottom)) {
+    const scrollBounds = layout[0]?.getBoundingClientRect?.()
+    if (bounds && scrollBounds && (bounds.bottom <= scrollBounds.top || bounds.top >= scrollBounds.bottom)) {
       toolbar.style.visibility = 'hidden'
       return
     }
     const a = bounds ?? editorView.coordsAtPos(from), b = bounds ?? editorView.coordsAtPos(to)
     const inset = Math.min(viewport.innerWidth / 2, Math.max(145, (toolbar.offsetWidth || 0) / 2 + 8))
     toolbar.style.left = Math.max(inset, Math.min(viewport.innerWidth - inset, (a.left + b.right) / 2)) + 'px'
-    toolbar.style.top = Math.max(46, Math.min(a.top, b.top) - 39) + 'px'
+    if (math) {
+      toolbar.style.top = Math.max(46, Math.min(a.top, b.top) - 39) + 'px'
+    } else {
+      const gap = 6
+      const minTop = (scrollBounds?.top ?? 0) + gap
+      const above = Math.min(a.top, b.top) - toolbar.offsetHeight - gap
+      const below = Math.max(a.bottom, b.bottom) + gap
+      const maxTop = (scrollBounds?.bottom ?? viewport.innerHeight) - toolbar.offsetHeight - gap
+      toolbar.style.top = (above >= minTop ? above : Math.max(minTop, Math.min(below, maxTop))) + 'px'
+    }
     toolbar.style.visibility = ''
   }
   position()

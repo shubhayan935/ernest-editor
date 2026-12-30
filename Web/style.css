@@ -161,7 +161,9 @@ article{min-width:0}
 kbd{display:inline-flex;align-items:center;justify-content:center;background:var(--key);color:var(--text2);font:11px var(--ui);border-radius:4px;min-width:19px;min-height:18px;padding:1px 4px;white-space:nowrap}
 .selection-toolbar,.slash-menu,.panel,.palette{background:var(--bg);box-shadow:var(--shadow);border-radius:8px}
 .selection-toolbar,.slash-menu{position:fixed;z-index:10}
-.selection-toolbar{display:flex;padding:3px;transform:translateX(-50%)}
+.selection-toolbar{padding:3px;transform:translateX(-50%)}
+.selection-count{padding:4px 8px 2px;color:var(--text2);font-size:11px;line-height:14px;text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums}
+.selection-actions{display:flex}
 .selection-toolbar .icon-button{color:var(--text);width:32px}
 .selection-toolbar .dropdown-trigger{height:28px;background:transparent;white-space:nowrap}
 .selection-toolbar .dropdown-trigger:is(:hover,:focus-visible,[aria-expanded=true]){background:var(--selection)}
