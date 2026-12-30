@@ -840,7 +840,11 @@ function App() {
   }
   function closeFind() {
     setOverlay('')
-    editor?.commands.focus()
+    if (!editor) return
+    const { ranges, index } = pageFindKey.getState(editor.state)
+    const match = ranges[index]
+    if (match) editor.commands.setTextSelection(match)
+    editor.commands.focus()
   }
   function moveBlock(mode) {
     const { $from } = editor.state.selection
@@ -1138,7 +1142,10 @@ function App() {
   useEffect(() => {
     if (!overlay) return
     const dismiss = event => {
-      if (event.key === 'Escape') { event.preventDefault(); setOverlay(''); editor?.commands.focus() }
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      if (findOpen) closeFind()
+      else { setOverlay(''); editor?.commands.focus() }
     }
     window.addEventListener('keydown', dismiss)
     return () => window.removeEventListener('keydown', dismiss)
