@@ -73,6 +73,7 @@ input::placeholder,textarea::placeholder{color:var(--faint)}
 .sidebar-shell.peek .sidebar{box-shadow:var(--shadow)}
 .outline-shell{position:relative;z-index:3;flex:0 0 var(--outline-edge);transition:flex-basis var(--sidebar-motion)}
 .outline-sidebar{position:absolute;inset:0 0 0 auto;width:var(--outline-width);display:flex;flex-direction:column;background:var(--sidebar);transform:translateX(100%);transition:transform var(--sidebar-motion)}
+.outline-sidebar,.outline-sidebar:focus{outline:none}
 .outline-open .outline-sidebar{transform:translateX(0)}
 .outline-resize{position:absolute;z-index:1;inset:0 auto 0 -4px;width:8px;cursor:col-resize;touch-action:none}
 .outline-resize:focus-visible{outline:0;background:var(--selection)}
