@@ -30,6 +30,13 @@ export function findTextMatches(doc, query) {
 export const pageFindKey = new PluginKey('pageFind')
 const emptyFind = { query: '', ranges: [], index: -1, decorations: DecorationSet.empty }
 
+export function restoreFindFocus(editor) {
+  const { ranges, index } = pageFindKey.getState(editor.state)
+  const match = ranges[index]
+  if (match && !editor.view.hasFocus()) editor.commands.setTextSelection(match)
+  editor.commands.focus()
+}
+
 export const PageFind = Extension.create({
   name: 'pageFind',
   addProseMirrorPlugins() {

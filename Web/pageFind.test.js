@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Editor } from '@tiptap/core'
 import { EditorState } from '@tiptap/pm/state'
 import { markdownExtensions } from './markdown.js'
-import { findTextMatches, PageFind, pageFindKey } from './pageFind.js'
+import { findTextMatches, PageFind, pageFindKey, restoreFindFocus } from './pageFind.js'
 
 function createState(content) {
   const editor = new Editor({ element: null, extensions: [...markdownExtensions, PageFind], content, contentType: 'markdown' })
@@ -53,4 +53,31 @@ test('missing matches have no active range, and highlights update after document
   state = state.apply(state.tr.delete(1, 5))
   assert.equal(pageFindKey.getState(state).index, -1)
   assert.deepEqual(pageFindKey.getState(state).decorations.find(), [])
+})
+
+test('dismissing find selects the active match only when focus is outside the editor', () => {
+  const state = createState('Sun moon sun')
+  const first = state.apply(state.tr.setMeta(pageFindKey, 'sun'))
+  const active = first.apply(first.tr.setMeta(pageFindKey, 1))
+  const calls = []
+  const editor = {
+    state: active,
+    view: { hasFocus: () => false },
+    commands: {
+      setTextSelection: range => calls.push(range),
+      focus: () => calls.push('focus'),
+    },
+  }
+
+  restoreFindFocus(editor)
+  assert.deepEqual(calls.splice(0), [{ from: 10, to: 13 }, 'focus'])
+
+  editor.view.hasFocus = () => true
+  restoreFindFocus(editor)
+  assert.deepEqual(calls.splice(0), ['focus'])
+
+  editor.view.hasFocus = () => false
+  editor.state = state.apply(state.tr.setMeta(pageFindKey, 'star'))
+  restoreFindFocus(editor)
+  assert.deepEqual(calls, ['focus'])
 })

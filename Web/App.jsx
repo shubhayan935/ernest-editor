@@ -15,7 +15,7 @@ import { handleHistoryKey } from './historyKeys'
 import { editorCommentThread, handleEditorLinkClick, handleEditorLinkDOMClick, handleInlineMathLinkClick, observeEditorLinkHover } from './editorLinks'
 import { externalizeInlineImages, replaceInlineImages } from './imageAssets'
 import { noteKey, pasteSingleLineNote, singleLineNote } from './noteKeys'
-import { findTextMatches, pageFindKey } from './pageFind'
+import { findTextMatches, pageFindKey, restoreFindFocus } from './pageFind'
 import { createPageHistory } from './pageHistory'
 import { compactHistory, isTypingChange, recordEdit, takeEditTiming } from './saveHistory'
 import { createTabScroll } from './tabScroll'
@@ -853,10 +853,7 @@ function App() {
   function closeFind() {
     setOverlay('')
     if (!editor) return
-    const { ranges, index } = pageFindKey.getState(editor.state)
-    const match = ranges[index]
-    if (match) editor.commands.setTextSelection(match)
-    editor.commands.focus()
+    restoreFindFocus(editor)
   }
   function moveBlock(mode) {
     const { $from } = editor.state.selection
