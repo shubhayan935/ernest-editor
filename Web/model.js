@@ -143,15 +143,15 @@ export function layoutCanvas(nodes, edges) {
   })
 }
 
-export function snapshot(editor, comments, canvases) {
+export function snapshot(editor, comments, canvases, outline) {
   const marks = []
   editor.state.doc.descendants((node, from) => {
     if (!node.isText) return
     for (const mark of node.marks) {
-      if (['comment', 'highlight', 'textStyle'].includes(mark.type.name)) {
+      if (['comment', 'highlight', 'textStyle', 'outline'].includes(mark.type.name)) {
         marks.push({ from, to: from + node.nodeSize, type: mark.type.name, attrs: mark.attrs })
       }
     }
   })
-  return { text: editor.getMarkdown(), marks, comments, canvases }
+  return { text: editor.getMarkdown(), marks, comments, canvases, outline }
 }

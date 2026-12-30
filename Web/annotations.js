@@ -55,14 +55,51 @@ const ErnestHighlight = Highlight.extend({
 
 const ErnestTextStyle = TextStyle.extend({ renderMarkdown: (node, h) => h.renderChildren(node) })
 
-export const annotationExtensions = [ErnestHighlight.configure({ multicolor: true }), ErnestTextStyle, Color, Comment]
+export const activeOutlineKey = new PluginKey('activeOutline')
 
-export function commentDraftAnchor(editor, range) {
+const Outline = Mark.create({
+  name: 'outline',
+  inclusive: false,
+  excludes: '',
+  addAttributes() { return { id: { default: null, parseHTML: el => el.dataset.outlineId, renderHTML: a => ({ 'data-outline-id': a.id }) } } },
+  parseHTML() { return [{ tag: 'span[data-outline-id]' }] },
+  renderHTML({ HTMLAttributes }) { return ['span', HTMLAttributes, 0] },
+  renderMarkdown: (node, h) => h.renderChildren(node),
+  addProseMirrorPlugins() {
+    const type = this.type
+    return [new Plugin({
+      key: activeOutlineKey,
+      state: {
+        init: () => ({ id: null, decorations: DecorationSet.empty }),
+        apply(tr, previous) {
+          const changed = tr.getMeta(activeOutlineKey)
+          if (changed === undefined && (!tr.docChanged || !previous.id)) return previous
+          const id = changed === undefined ? previous.id : changed
+          const decorations = []
+          if (id) {
+            const mark = type.create({ id })
+            tr.doc.descendants((node, pos) => {
+              if (node.isText && mark.isInSet(node.marks)) {
+                decorations.push(Decoration.inline(pos, pos + node.nodeSize, { class: 'outline-passage' }))
+              }
+            })
+          }
+          return { id, decorations: DecorationSet.create(tr.doc, decorations) }
+        },
+      },
+      props: { decorations: state => activeOutlineKey.getState(state).decorations },
+    })]
+  },
+})
+
+export const annotationExtensions = [ErnestHighlight.configure({ multicolor: true }), ErnestTextStyle, Color, Comment, Outline]
+
+function annotationAnchor(editor, range, type) {
   if (!range) return null
   const { from, to } = range
   const { doc, schema } = editor.state
   if (from < 0 || from >= to || to > doc.content.size) return null
-  const mark = schema.marks.comment
+  const mark = schema.marks[type]
   let anchor = null
   doc.nodesBetween(from, to, (node, pos, parent) => {
     if (anchor !== null) return false
@@ -73,6 +110,39 @@ export function commentDraftAnchor(editor, range) {
     return anchor === null
   })
   return anchor
+}
+
+export function commentDraftAnchor(editor, range) {
+  return annotationAnchor(editor, range, 'comment')
+}
+
+export function canAnchorOutline(editor, range) {
+  return annotationAnchor(editor, range, 'outline') !== null
+}
+
+export function outlinePassage(state, id) {
+  return outlinePassages(state).get(id) ?? null
+}
+
+export function outlinePassages(state) {
+  const type = state.schema.marks.outline
+  const passages = new Map()
+  state.doc.descendants((node, pos) => {
+    if (!node.isText) return
+    for (const mark of node.marks) {
+      if (mark.type !== type) continue
+      const { id } = mark.attrs
+      passages.set(id, { from: passages.get(id)?.from ?? pos, to: pos + node.nodeSize })
+    }
+  })
+  return passages
+}
+
+export function changeOutlinePassage(state, id, range) {
+  const mark = state.schema.marks.outline.create({ id })
+  const tr = state.tr.removeMark(0, state.doc.content.size, mark)
+  if (range) tr.addMark(range.from, range.to, mark)
+  return tr
 }
 
 export function canAnchorComment(editor, range) {

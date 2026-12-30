@@ -48,3 +48,13 @@ test('history shortcuts ignore native IME composition and IME key codes', () => 
     assert.deepEqual(press('Z', { ...overrides, shiftKey: true }), [false, []])
   }
 })
+
+test('outline text fields use page history instead of native textarea history', () => {
+  const textarea = {
+    closest(selector) {
+      return selector.includes('textarea') && !selector.includes('textarea:not(.outline-input)')
+    },
+  }
+  assert.deepEqual(press('z', { target: textarea }), [true, ['undo']])
+  assert.deepEqual(press('Z', { target: textarea, shiftKey: true }), [true, ['redo']])
+})

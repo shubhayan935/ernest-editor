@@ -165,6 +165,23 @@ import Testing
     #expect(try library.read(id)["markdown"] as? String == "Draft saved again")
 }
 
+@Test func outlineRoundTripsInPageSidecarAndChangesRevision() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let id = try library.create(markdown: "Draft")
+    let initial = try library.read(id)
+    #expect(initial["outline"] == nil)
+    let outline = [["id": UUID().uuidString, "text": "Open with an example"]]
+    let saved = try library.save(id, markdown: "Draft", previous: "Draft", sidecars: ["outline": outline])
+    #expect(saved["revision"] as? String != initial["revision"] as? String)
+    let reopened = try Library(root: root).read(id)
+    #expect(reopened["outline"] as? [[String: String]] == outline)
+    #expect(reopened["revision"] as? String == saved["revision"] as? String)
+    try library.save(id, markdown: "Draft", previous: "Draft", sidecars: ["outline": []])
+    #expect((try library.read(id)["outline"] as? [[String: String]])?.isEmpty == true)
+}
+
 @Test func pagesStayMarkdownAndMoveWithSidecars() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }

@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
 import { NodeSelection, Selection, TextSelection } from '@tiptap/pm/state'
 import { native } from './bridge'
-import { canAnchorComment, commentAtCaret, commentDraftAnchor } from './annotations'
+import { activeOutlineKey, canAnchorComment, canAnchorOutline, changeOutlinePassage, commentAtCaret, commentDraftAnchor, outlinePassage, outlinePassages } from './annotations'
 import { blockElements, installBlockDrag } from './blockDrag'
 import { commentNavigationShortcut } from './commentKeys'
 import { observeCommentLayout } from './commentLayout'
@@ -22,6 +22,8 @@ import { createTabScroll } from './tabScroll'
 import { showHoverTooltips } from './tooltips'
 import { colors, isPageOrChild, mapCommentRange, menuPosition, names, pageBreadcrumbs, parentOf, removePageFromTrail, reorderTabs, slashMenuPosition, snapshot, splitSearch, tabCycleTarget, todoDropPage } from './model'
 import { animatePositions, capturePositions } from './motion'
+import { OutlineSidebar } from './OutlineSidebar'
+import { clampOutlineWidth, deleteOutlinePoint, editOutlinePoint, fitOutlinePanels, insertOutlinePoint, moveOutlinePoint, outlineCommentSpace, outlineDefaultWidth, outlineWidthLimit } from './outline'
 import { Icon } from './icons'
 import { blockStyles, convertBlockStyle, isMathBlockSelection, observeSelectionToolbar, selectedBlockStyle, selectedTextCounts } from './selectionToolbar'
 import { ConnectUpdates, Shipped, UpdateLogo, UpdateToast, Updating } from './UpdateUI'
@@ -66,6 +68,12 @@ function App() {
   const [width, setWidth] = useState(1)
   const [fontSize, setFontSize] = useState(17)
   const [comments, setComments] = useState([])
+  const [outline, setOutline] = useState([])
+  const [activePoint, setActivePoint] = useState(null)
+  const [showOutline, setShowOutline] = useState(false)
+  const [outlineWidth, setOutlineWidth] = useState(outlineDefaultWidth)
+  const [viewportWidth, setViewportWidth] = useState(innerWidth)
+  const panelOrder = useRef(['comments'])
   const [commentRange, setCommentRange] = useState(null)
   const [showComments, setShowComments] = useState(true)
   const [commentTarget, setCommentTarget] = useState(null)
@@ -109,7 +117,11 @@ function App() {
   const findOpen = overlay === 'find' || overlay === 'replace'
   const hasCommentPane = composingComment || comments.length > 0
   const commentPaneOpen = composingComment || (!focus && showComments && hasCommentPane)
-  const state = useRef({ id: '', past: [], future: [], comments: [], loading: false, current: null, closed: [], trail: [], trailIndex: -1, editAt: 0, opening: 0, discardedHistory: new Map() })
+  const outlineOpen = !focus && showOutline && Boolean(active)
+  const leftWidth = !focus && sidebar ? (viewportWidth <= 820 ? 183 : 224) : 0
+  const outlineMax = outlineWidthLimit(viewportWidth, leftWidth, commentPaneOpen)
+  const fittedOutlineWidth = clampOutlineWidth(outlineWidth, outlineMax)
+  const state = useRef({ id: '', past: [], future: [], comments: [], outline: [], loading: false, current: null, closed: [], trail: [], trailIndex: -1, editAt: 0, opening: 0, discardedHistory: new Map() })
   const pageHistory = useRef(null)
   pageHistory.current ??= createPageHistory()
   const tabScroll = useRef(null)
@@ -134,6 +146,22 @@ function App() {
   function selectComment(id, focusTarget = false) { setCommentTarget(id ? { id, focusTarget } : null) }
 
   useEffect(() => showHoverTooltips(appRoot.current, tooltip.current), [])
+  useEffect(() => {
+    const resized = () => setViewportWidth(innerWidth)
+    window.addEventListener('resize', resized)
+    return () => window.removeEventListener('resize', resized)
+  }, [])
+  useLayoutEffect(() => {
+    const collapse = fitOutlinePanels(viewportWidth, leftWidth, {
+      sidebar: leftWidth > 0, comments: commentPaneOpen, outline: outlineOpen,
+    }, panelOrder.current)
+    if (collapse === 'sidebar') { showSidebar(false); setPeek(false) }
+    if (collapse === 'comments') {
+      setShowComments(false)
+      if (composingComment) setOverlay('')
+    }
+    if (collapse === 'outline') closeOutline()
+  }, [viewportWidth, leftWidth, commentPaneOpen, outlineOpen, composingComment])
   useEffect(() => {
     let received = false
     const receive = e => {
@@ -204,7 +232,7 @@ function App() {
       handleClick(_view, _pos, event) {
         if (followLink(event)) return true
         const thread = editorCommentThread(event.target)
-        if (thread) { selectComment(thread, 'marker'); setShowComments(true); return true }
+        if (thread) { selectComment(thread, 'marker'); app.current.openComments(); return true }
         return false
       },
     },
@@ -224,6 +252,15 @@ function App() {
     equalityFn: (a, b) => a === b,
   })
   const findTotal = pageFind?.ranges.length ?? 0
+  const linkedPoints = useEditorState({
+    editor,
+    selector: ({ editor }) => {
+      if (!outlineOpen || !editor || !outline.length) return []
+      const passages = outlinePassages(editor.state)
+      return outline.map(point => passages.has(point.id))
+    },
+    equalityFn: (a, b) => a.length === b.length && a.every((linked, index) => linked === b[index]),
+  })
   useLayoutEffect(() => {
     if (!editor) return
     const text = findOpen ? query : ''
@@ -349,7 +386,7 @@ function App() {
     clearTimeout(session.editTimer)
     if (track) recordEdit(session, Date.now())
     const timing = takeEditTiming(session)
-    const value = snapshot(editor, session.comments, editor.storage.canvas.data)
+    const value = snapshot(editor, session.comments, editor.storage.canvas.data, session.outline)
     const old = session.current
     const changed = !old || JSON.stringify(value) !== JSON.stringify(old)
     if (!changed && !session.pendingSave) return session.saving
@@ -486,8 +523,11 @@ function App() {
     setSelection(null)
     setSlash(null)
     session.comments = value.comments ?? []
+    session.outline = value.outline ?? []
     loadSnapshot(editor, value)
     setComments(session.comments)
+    setOutline(session.outline)
+    activatePoint(null)
     session.loading = false
     count()
   }
@@ -514,20 +554,21 @@ function App() {
   }
   async function runHistory(redo, target) {
     const session = state.current
+    const inOutline = Boolean(target?.closest('.outline-sidebar'))
     if (target && target === titleInput.current) {
       const draft = target.value !== session.savedTitle
       if (draft || (redo && session.titleDraftUndone)) {
         session.titleDraftUndone = document.execCommand(redo ? 'redo' : 'undo') && !redo
         return
       }
-    } else if (target?.closest('input, textarea, select')) {
+    } else if (!inOutline && target?.closest('input, textarea, select')) {
       document.execCommand(redo ? 'redo' : 'undo')
       return
     }
     const inEditor = Boolean(target?.closest('.writing'))
     await pageHistory.current.move(redo, () => {
       persist()?.catch(() => {})
-      return inEditor && history(redo)
+      return (inEditor || inOutline) && history(redo, inEditor)
     }, () => history(redo, false))
   }
 
@@ -569,7 +610,7 @@ function App() {
   }
   function loadPage(id, doc) {
     const session = state.current
-    const value = { text: doc.markdown, comments: doc.comments ?? [], marks: doc.marks ?? [], canvases: doc.canvases ?? {} }
+    const value = { text: doc.markdown, comments: doc.comments ?? [], marks: doc.marks ?? [], canvases: doc.canvases ?? {}, outline: doc.outline ?? [] }
     session.id = id
     session.savedTitle = doc.title
     session.markdown = doc.markdown
@@ -582,7 +623,7 @@ function App() {
     setOverlay(current => current === 'comment' ? '' : current)
     apply(value)
     if (!editor.isEditable) editor.setEditable(true, false)
-    session.current = snapshot(editor, session.comments, editor.storage.canvas.data)
+    session.current = snapshot(editor, session.comments, editor.storage.canvas.data, session.outline)
   }
   async function reloadFromDisk(changedID) {
     await refresh()
@@ -770,11 +811,67 @@ function App() {
     setComments(next)
     persist(true)?.catch(() => {})
   }
+  function activatePoint(id) {
+    setActivePoint(id)
+    editor.view.dispatch(editor.state.tr.setMeta(activeOutlineKey, id))
+  }
+  function recordPanelOpen(panel) {
+    panelOrder.current = [...panelOrder.current.filter(item => item !== panel), panel]
+  }
+  function openComments() {
+    if (!commentPaneOpen) recordPanelOpen('comments')
+    setShowComments(true)
+  }
+  function closeOutline() {
+    setShowOutline(false)
+    if (activePoint) activatePoint(null)
+  }
+  function outlineSelection() {
+    const selection = editor?.state.selection
+    return selection instanceof TextSelection && canAnchorOutline(editor, selection) ? selection : null
+  }
+  function jumpToPoint(id) {
+    const passage = outlinePassage(editor.state, id)
+    setSelection(null)
+    activatePoint(passage ? id : null)
+    if (passage) scrollToMatch(passage)
+  }
+  function linkPoint(id, range) {
+    if (range && (range.$from.doc !== editor.state.doc || !canAnchorOutline(editor, range))) return
+    updateOutline(state.current.outline, { transaction: changeOutlinePassage(editor.state, id, range) })
+    if (range) jumpToPoint(id)
+    else if (activePoint === id) activatePoint(null)
+  }
+  function removePoint(id) {
+    updateOutline(deleteOutlinePoint(state.current.outline, id), { transaction: changeOutlinePassage(editor.state, id, null) })
+    if (activePoint === id) activatePoint(null)
+  }
+  function reorderPoint(id, target, after) {
+    const current = state.current.outline
+    const next = moveOutlinePoint(current, id, target, after)
+    if (next === current) return false
+    updateOutline(next)
+    return true
+  }
+  function updateOutline(next, { typing = false, transaction } = {}) {
+    const session = state.current
+    if (!session.id || next === session.outline && (!transaction || transaction.before.eq(transaction.doc))) return
+    if (!typing) breakEditGroup()
+    if (transaction?.docChanged) {
+      session.loading = true
+      editor.view.dispatch(transaction.setMeta('preventUpdate', true))
+      session.loading = false
+    }
+    session.outline = next
+    setOutline(next)
+    persist(true)?.catch(() => {})
+    if (!typing) session.editAt = 0
+  }
   function draftComment() {
     if (!editor?.isEditable || !(editor.state.selection instanceof TextSelection) || editor.state.selection.empty) return
     setCommentRange({ from: editor.state.selection.from, to: editor.state.selection.to })
     if (overlay !== 'comment') setNote('')
-    setSelection(null); setShowComments(true); setOverlay('comment')
+    setSelection(null); openComments(); setOverlay('comment')
   }
   function saveComment() {
     const range = commentRange
@@ -782,7 +879,7 @@ function App() {
     const id = crypto.randomUUID()
     state.current.comments = [...comments, { id, text: note.trim(), author: 'me', created: new Date().toISOString(), replies: [], resolved: false }]
     editor.chain().setTextSelection(range).setMark('comment', { thread: id }).run()
-    setComments(state.current.comments); setShowComments(true); selectComment(id); setOverlay(''); setNote(''); setSelection(null)
+    setComments(state.current.comments); openComments(); selectComment(id); setOverlay(''); setNote(''); setSelection(null)
     persist(true)?.catch(() => {})
   }
   async function saveFeedback() {
@@ -910,8 +1007,18 @@ function App() {
         if (session.trail[i]) { session.trailIndex = i; await open(session.trail[i], { navigate: true }) }
         break
       }
-      case 'sidebar': showSidebar(!sidebar); setPeek(false); break
-      case 'focus': setFocus(!focus); setPeek(false); break
+      case 'sidebar':
+        if (!sidebar) recordPanelOpen('sidebar')
+        showSidebar(!sidebar); setPeek(false)
+        break
+      case 'outlineSidebar':
+        if (outlineOpen) closeOutline()
+        else if (active) { recordPanelOpen('outline'); setShowOutline(true) }
+        break
+      case 'focus':
+        if (!focus && activePoint) activatePoint(null)
+        setFocus(!focus); setPeek(false)
+        break
       case 'typewriter': setTypewriter(!typewriter); break
       case 'theme': setTheme(document.documentElement.dataset.theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'light' : 'dark'); break
       case 'narrower': setWidth(Math.max(0, width - 1)); break
@@ -965,14 +1072,15 @@ function App() {
       case 'undo': case 'redo': await runHistory(action === 'redo', target); break
       case 'comment': draftComment(); break
       case 'comments':
-        setShowComments(shown => !shown)
+        if (commentPaneOpen) setShowComments(false)
+        else openComments()
         if (overlay === 'comment') setOverlay('')
         break
       case 'nextComment': case 'previousComment': {
         const list = comments.filter(item => !item.resolved)
         const i = list.findIndex(item => item.id === selectedComment)
         selectComment(list[(i + list.length + (action === 'nextComment' ? 1 : -1)) % list.length]?.id ?? null, 'thread')
-        setShowComments(true)
+        openComments()
         break
       }
       case 'resolveComment': if (selectedComment) updateComments(comments.map(item => item.id === selectedComment ? { ...item, resolved: !item.resolved } : item)); break
@@ -1040,7 +1148,7 @@ function App() {
     return false
   }
 
-  app.current = { beforeEdit, edit, inspect, editorKey, addImage, send, open, commentPaneOpen }
+  app.current = { beforeEdit, edit, inspect, editorKey, addImage, send, open, openComments, commentPaneOpen }
   const callbacks = useRef({})
   callbacks.current = { doRun, reloadFromDisk, flushForQuit }
   useEffect(() => {
@@ -1271,6 +1379,7 @@ function App() {
     const target = event.target
     const tab = target.closest('[data-tab-id]')?.dataset.tabId
     const pageID = target.closest('[data-page-id]')?.dataset.pageId
+    const pointID = target.closest('[data-point-id]')?.dataset.pointId
     const input = target.closest('textarea, input:not([type])')
     const row = (label, action) => ({ label, action })
     const clipboard = (element, hasSelection) => {
@@ -1296,6 +1405,15 @@ function App() {
         row('New sub-page', () => create(pageID)),
         row(google[pageID] ? 'Open in Google Docs' : 'Upload to Google Docs', () => uploadToGoogle(pageID)),
         row('Delete page', () => trashPage(pageID)),
+      ]
+    } else if (pointID) {
+      const range = outlineSelection()
+      const linked = outlinePassage(editor.state, pointID)
+      items = [
+        ...(range ? [row(linked ? 'Relink to selection' : 'Link to selection', () => linkPoint(pointID, range))] : []),
+        ...(linked ? [row('Unlink passage', () => linkPoint(pointID, null))] : []),
+        row('Delete point', () => removePoint(pointID)),
+        ...(input ? [null, ...clipboard(input, input.selectionStart !== input.selectionEnd)] : []),
       ]
     } else if (input && !input.disabled && !input.readOnly) {
       items = clipboard(input, input.selectionStart !== input.selectionEnd)
@@ -1354,12 +1472,15 @@ function App() {
   const openFeedback = id => { setOverlay(''); open(id, { newTab: true }).catch(() => {}) }
   const installing = update.state === 'installing'
 
-  return <div ref={appRoot} className={'app' + (focus ? ' focus' : sidebar ? ' sidebar-open' : '')} data-context-menu-open={menu ? '' : undefined}
+  return <div ref={appRoot} className={'app' + (focus ? ' focus' : sidebar ? ' sidebar-open' : '') + (outlineOpen ? ' outline-open' : '')} data-context-menu-open={menu ? '' : undefined}
     onBeforeInputCapture={() => {
       setTyping(true)
       clearTimeout(typingTimer.current)
       typingTimer.current = setTimeout(() => setTyping(false), 900)
-    }} onContextMenuCapture={openContextMenu} style={{ '--writing-width': [540, 700, 880][width] + 'px', '--writing-size': fontSize + 'px' }}>
+    }} onContextMenuCapture={openContextMenu} style={{
+      '--writing-width': [540, 700, 880][width] + 'px', '--writing-size': fontSize + 'px',
+      '--outline-width': fittedOutlineWidth + 'px', '--outline-comment-space': outlineCommentSpace + 'px',
+    }}>
     <div className="update-app-content" inert={installing}>
     {!focus && <div className="left-target" onMouseEnter={() => !sidebar && setPeek(true)} />}
     <header className="topbar" onDoubleClick={event => {
@@ -1391,7 +1512,8 @@ function App() {
         </div>
         <Button icon="plus" label="New tab" onClick={() => doRun('newTab')} />
         <div className="topbar-status">
-          {comments.length > 0 && <Button icon="comment" label="Comments" aria-pressed={showComments} onClick={() => doRun('comments')} />}
+          <Button icon="list" label="Outline" aria-pressed={outlineOpen} disabled={!active} onClick={() => doRun('outlineSidebar')} />
+          {comments.length > 0 && <Button icon="comment" label="Comments" aria-pressed={commentPaneOpen} onClick={() => doRun('comments')} />}
           {update.state === 'available' && (delayed || typing) && <Button className="icon-button update-badge" label="Update ready"
             onClick={() => { setInstalledNotice(null); dismissUpdate(undefined); setTyping(false) }}><UpdateLogo size={15} /><span /></Button>}
           {google[active] ? <GoogleSync status={google[active]} onClick={() => {
@@ -1473,6 +1595,13 @@ function App() {
       </main>
       {!focus && <footer className="word-count">{wordCount} {wordCount === 1 ? 'word' : 'words'}{wordCount > 0 && ' · ' + Math.max(1, Math.ceil(wordCount / 220)) + ' min read'}</footer>}
       </div>
+      <OutlineSidebar key={active} open={outlineOpen} points={outline} activePoint={activePoint}
+        width={fittedOutlineWidth} maxWidth={outlineMax} resize={setOutlineWidth}
+        add={(id, after) => updateOutline(insertOutlinePoint(state.current.outline, { id, text: '' }, after))}
+        edit={(id, text) => updateOutline(editOutlinePoint(state.current.outline, id, text), { typing: true })}
+        remove={removePoint} move={reorderPoint}
+        jump={jumpToPoint} selectedPassage={selection && outlineSelection()} link={linkPoint}
+        linkedPoints={linkedPoints ?? []} finishEditing={breakEditGroup} />
     </div>
     <div className="feedback-flag"><Button icon="flag" label="Feedback" onClick={() => doRun('feedback')} /></div>
     <input type="file" ref={imageInput} accept="image/*" hidden onChange={event => { addImage(event.target.files[0]); event.target.value = '' }} />
