@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { EditorContent, useEditor } from '@tiptap/react'
+import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { native } from './bridge'
 import { canAnchorComment, commentAtCaret, commentDraftAnchor } from './annotations'
@@ -14,6 +14,7 @@ import { handleHistoryKey } from './historyKeys'
 import { editorCommentThread, handleEditorLinkClick, handleEditorLinkDOMClick, handleInlineMathLinkClick, observeEditorLinkHover } from './editorLinks'
 import { externalizeInlineImages, replaceInlineImages } from './imageAssets'
 import { noteKey, pasteSingleLineNote, singleLineNote } from './noteKeys'
+import { findTextMatches, pageFindKey } from './pageFind'
 import { createPageHistory } from './pageHistory'
 import { compactHistory, isTypingChange, recordEdit, takeEditTiming } from './saveHistory'
 import { showHoverTooltips } from './tooltips'
@@ -92,7 +93,6 @@ function App() {
   const [note, setNote] = useState('')
   const [error, setError] = useState('')
   const [wordCount, setWordCount] = useState(0)
-  const [findHits, setFindHits] = useState(0)
   const [replacement, setReplacement] = useState('')
   const [notice, setNotice] = useState('')
   const [google, setGoogle] = useState({})
@@ -104,9 +104,10 @@ function App() {
   const [importing, setImporting] = useState('')
   const linkPreviewCard = useRef(null)
   const composingComment = overlay === 'comment'
+  const findOpen = overlay === 'find' || overlay === 'replace'
   const hasCommentPane = composingComment || comments.length > 0
   const commentPaneOpen = composingComment || (!focus && showComments && hasCommentPane)
-  const state = useRef({ id: '', past: [], future: [], comments: [], loading: false, current: null, closed: [], trail: [], trailIndex: -1, editAt: 0, opening: 0, findAt: -1, discardedHistory: new Map() })
+  const state = useRef({ id: '', past: [], future: [], comments: [], loading: false, current: null, closed: [], trail: [], trailIndex: -1, editAt: 0, opening: 0, discardedHistory: new Map() })
   const pageHistory = useRef(null)
   pageHistory.current ??= createPageHistory()
   const app = useRef({})
@@ -212,6 +213,21 @@ function App() {
     onUpdate() { app.current.edit?.() },
     onSelectionUpdate({ transaction }) { if (!transaction.docChanged) app.current.inspect?.() },
   })
+
+  const pageFind = useEditorState({
+    editor,
+    selector: ({ editor }) => editor && pageFindKey.getState(editor.state),
+    equalityFn: (a, b) => a === b,
+  })
+  const findTotal = pageFind?.ranges.length ?? 0
+  useLayoutEffect(() => {
+    if (!editor) return
+    const text = findOpen ? query : ''
+    if (pageFindKey.getState(editor.state).query === text) return
+    editor.view.dispatch(editor.state.tr.setMeta(pageFindKey, text))
+    const match = pageFindKey.getState(editor.state).ranges[0]
+    if (match) scrollToMatch(match)
+  }, [editor, findOpen, query])
 
   useEffect(() => {
     if (!editor) return
@@ -538,7 +554,7 @@ function App() {
       scroller.current?.scrollTo(0, 0)
       editor.commands.focus('start')
     }
-    if (options.passage) findAt(options.passage)
+    if (options.passage) selectMatch(findTextMatches(editor.state.doc, options.passage)[0])
   }
   function loadPage(id, doc) {
     const session = state.current
@@ -797,23 +813,34 @@ function App() {
     }
   }
 
-  function matches(word) {
-    const list = []
-    if (word && editor) editor.state.doc.descendants((node, pos) => {
-      if (!node.isText) return
-      const text = node.text.toLowerCase(), needle = word.toLowerCase()
-      for (let i = text.indexOf(needle); i !== -1; i = text.indexOf(needle, i + needle.length)) list.push({ from: pos + i, to: pos + i + needle.length })
-    })
-    return list
-  }
-  function findAt(word, direction = 1) {
-    const list = matches(word)
-    setFindHits(list.length)
-    if (!list.length) return
-    const idx = state.current.findAt = (state.current.findAt + direction + list.length) % list.length
-    editor.commands.setTextSelection(list[idx])
-    const coords = editor.view.coordsAtPos(list[idx].from)
+  function scrollToMatch(match) {
+    const coords = editor.view.coordsAtPos(match.from)
     scroller.current?.scrollBy(0, coords.top - innerHeight / 2)
+  }
+  function selectMatch(match) {
+    if (!match) return
+    editor.commands.setTextSelection(match)
+    scrollToMatch(match)
+  }
+  function findAt(direction = 1) {
+    if (findOpen) {
+      if (!pageFindKey.getState(editor.state).ranges.length) return
+      editor.view.dispatch(editor.state.tr.setMeta(pageFindKey, direction))
+      const { ranges, index } = pageFindKey.getState(editor.state)
+      scrollToMatch(ranges[index])
+    } else {
+      const { doc, selection } = editor.state
+      const ranges = findTextMatches(doc, query)
+      if (!ranges.length) return
+      const index = ranges.findIndex(({ from }) => from >= selection.from)
+      const current = index === -1 ? ranges.length : index
+      const next = current + (direction < 0 ? -1 : Number(ranges[current]?.from === selection.from))
+      selectMatch(ranges[(next + ranges.length) % ranges.length])
+    }
+  }
+  function closeFind() {
+    setOverlay('')
+    editor?.commands.focus()
   }
   function moveBlock(mode) {
     const { $from } = editor.state.selection
@@ -892,9 +919,9 @@ function App() {
         else { setQuery(''); setOverlay('search') }
         break
       }
-      case 'find': case 'replace': setQuery(''); setOverlay(action); session.findAt = -1; setFindHits(0); break
-      case 'findNext': findAt(query); break
-      case 'findPrevious': findAt(query, -1); break
+      case 'find': case 'replace': setQuery(''); setOverlay(action); break
+      case 'findNext': findAt(); break
+      case 'findPrevious': findAt(-1); break
       case 'bold': chain().toggleBold().run(); break
       case 'italic': chain().toggleItalic().run(); break
       case 'underline': chain().toggleUnderline().run(); break
@@ -1519,12 +1546,14 @@ function App() {
       </section>
     </div>}
 
-    {['find', 'replace'].includes(overlay) && <div className="find-pop panel" role="dialog" aria-label="Find in page">
-      <input autoFocus aria-label="Find text" placeholder="Find in page…" value={query} onChange={e => { setQuery(e.target.value); state.current.findAt = -1; findAt(e.target.value) }}
-        onKeyDown={e => { if (e.key === 'Enter') findAt(query, e.shiftKey ? -1 : 1) }} />
-      <span>{findHits}</span><Button label="Previous" onClick={() => findAt(query, -1)}>↑</Button><Button label="Next" onClick={() => findAt(query)}>↓</Button>
+    {findOpen && <div className="find-pop panel" role="dialog" aria-label="Find in page">
+      <input autoFocus aria-label="Find text" placeholder="Find in page…" value={query} autoCorrect="off" autoCapitalize="off" spellCheck={false}
+        onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) findAt(e.shiftKey ? -1 : 1) }} />
+      {query && <span className="find-count" role="status">{(pageFind?.index ?? -1) + 1} of {findTotal}</span>}
+      <Button label="Previous" onClick={() => findAt(-1)} disabled={!findTotal}>↑</Button><Button label="Next" onClick={() => findAt()} disabled={!findTotal}>↓</Button>
       {overlay === 'replace' && <><input aria-label="Replacement" placeholder="Replace with…" value={replacement} onChange={e => setReplacement(e.target.value)} />
-        <button onClick={() => { const match = matches(query)[state.current.findAt]; if (match) { editor.commands.insertContentAt(match, replacement || ''); findAt(query) } }}>Replace</button></>}
+        <button onClick={() => { const { ranges, index } = pageFindKey.getState(editor.state); if (ranges[index]) { editor.commands.insertContentAt(ranges[index], replacement || ''); findAt() } }}>Replace</button></>}
+      <Button icon="close" label="Close find" onClick={closeFind} />
     </div>}
     {overlay && !['search', 'newTab', 'feedback', 'find', 'replace', 'comment'].includes(overlay) && <div className="veil" onMouseDown={e => { if (e.target === e.currentTarget) setOverlay('') }}>
       <section className="panel modal" role="dialog" aria-label={overlay}>

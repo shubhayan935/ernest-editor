@@ -7,6 +7,7 @@ import { CanvasView } from './Canvas'
 import { markdownExtensions } from './markdown'
 import { annotationExtensions, loadAnnotatedMarkdown } from './annotations'
 import { imageDisplayURL } from './imageAssets'
+import { PageFind } from './pageFind'
 
 const LocalImage = Image.extend({
   addNodeView() {
@@ -68,6 +69,7 @@ const Callout = Node.create({
 export const extensions = [
   ...markdownExtensions,
   ...annotationExtensions,
+  PageFind,
   LocalImage.configure({ allowBase64: true }), TaskList, TaskItem.configure({ nested: true }), Canvas, Callout,
 ]
 
