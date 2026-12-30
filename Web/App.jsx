@@ -21,7 +21,7 @@ import { showHoverTooltips } from './tooltips'
 import { colors, isPageOrChild, mapCommentRange, menuPosition, names, pageBreadcrumbs, parentOf, removePageFromTrail, reorderTabs, slashMenuPosition, snapshot, splitSearch, tabCycleTarget, todoDropPage } from './model'
 import { animatePositions, capturePositions } from './motion'
 import { Icon } from './icons'
-import { blockStyles, convertBlockStyle, isMathBlockSelection, observeSelectionToolbar, selectedBlockStyle } from './selectionToolbar'
+import { blockStyles, convertBlockStyle, isMathBlockSelection, observeSelectionToolbar, selectedBlockStyle, selectedTextCounts } from './selectionToolbar'
 import { ConnectUpdates, Shipped, UpdateLogo, UpdateToast, Updating } from './UpdateUI'
 import { GoogleDocsLogo } from './GoogleDocs'
 import { isGoogleDocLink, pageLink } from './googleDocsLinks.js'
@@ -246,6 +246,7 @@ function App() {
 
   const toolbarSelection = !overlay && !slash && !menu && selection
   const mathToolbar = isMathBlockSelection(toolbarSelection)
+  const selectionCounts = toolbarSelection && selectedTextCounts(editor.state)
   useLayoutEffect(() => {
     if (!editor || !toolbarSelection) return
     return observeSelectionToolbar(editor.view, selectionToolbar.current, [
@@ -1503,17 +1504,22 @@ function App() {
     <div ref={tooltip} className="hover-tooltip" aria-hidden="true" hidden />
     {menu && <ContextMenu menu={menu} dismiss={() => setMenu(null)} />}
     {toolbarSelection && <div className="selection-toolbar" ref={selectionToolbar} onMouseDown={e => e.preventDefault()}>
-      <Dropdown label="Block style" options={blockStyles} value={selectedBlockStyle(editor.state)}
-        placeholder="Block style" align="start"
-        change={value => convertBlockStyle(editor, value, { scroller: typewriter ? null : scroller.current })} />
-      {!mathToolbar && <>
-        <Button label="Bold" onClick={() => doRun('bold')}><b>B</b></Button>
-        <Button label="Italic" onClick={() => doRun('italic')}><i>I</i></Button>
-        <Button label="Underline" onClick={() => doRun('underline')}><u>U</u></Button>
-        <Button label="Highlight colors" onClick={() => setOverlay('highlightColors')}>◒</Button>
-        <Button icon="link" label="Hyperlink" onClick={() => doRun('link')} />
-        <Button icon="comment" label="Comment" onClick={() => doRun('comment')} />
-      </>}
+      {selectionCounts && <div className="selection-count">
+        {selectionCounts.words} {selectionCounts.words === 1 ? 'word' : 'words'} · {selectionCounts.characters} {selectionCounts.characters === 1 ? 'character' : 'characters'}
+      </div>}
+      <div className="selection-actions">
+        <Dropdown label="Block style" options={blockStyles} value={selectedBlockStyle(editor.state)}
+          placeholder="Block style" align="start"
+          change={value => convertBlockStyle(editor, value, { scroller: typewriter ? null : scroller.current })} />
+        {!mathToolbar && <>
+          <Button label="Bold" onClick={() => doRun('bold')}><b>B</b></Button>
+          <Button label="Italic" onClick={() => doRun('italic')}><i>I</i></Button>
+          <Button label="Underline" onClick={() => doRun('underline')}><u>U</u></Button>
+          <Button label="Highlight colors" onClick={() => setOverlay('highlightColors')}>◒</Button>
+          <Button icon="link" label="Hyperlink" onClick={() => doRun('link')} />
+          <Button icon="comment" label="Comment" onClick={() => doRun('comment')} />
+        </>}
+      </div>
     </div>}
     {slash && !overlay && <div ref={slashMenu} className="slash-menu" role="listbox" aria-label="Slash commands">
       <div className="result-label">{slash.query ? 'Best matches' : 'Blocks'}</div>

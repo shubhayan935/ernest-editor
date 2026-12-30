@@ -5,7 +5,7 @@ import TaskItem from '@tiptap/extension-task-item'
 import TaskList from '@tiptap/extension-task-list'
 import { loadAnnotatedMarkdown } from './annotations.js'
 import { markdownExtensions } from './markdown.js'
-import { convertBlockStyle, isMathBlockSelection, observeSelectionToolbar, selectedBlockStyle } from './selectionToolbar.js'
+import { convertBlockStyle, isMathBlockSelection, observeSelectionToolbar, selectedBlockStyle, selectedTextCounts } from './selectionToolbar.js'
 
 function createEditor(text) {
   return new Editor({
@@ -14,6 +14,53 @@ function createEditor(text) {
     content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] },
   })
 }
+
+test('the selection count includes all selected spaces but no unselected text', () => {
+  const editor = createEditor('Before One  two After')
+  editor.commands.setTextSelection({ from: 17, to: 7 })
+  assert.deepEqual(selectedTextCounts(editor.state), { words: 2, characters: 10 })
+
+  editor.commands.setTextSelection({ from: 11, to: 13 })
+  assert.deepEqual(selectedTextCounts(editor.state), { words: 0, characters: 2 })
+  editor.commands.setTextSelection(11)
+  assert.equal(selectedTextCounts(editor.state), null)
+  editor.destroy()
+})
+
+test('the selection count treats emoji and combining sequences as single characters', () => {
+  const text = '👍 👩‍💻 e\u0301'
+  const editor = createEditor(text)
+  editor.commands.setTextSelection({ from: 1, to: text.length + 1 })
+  assert.deepEqual(selectedTextCounts(editor.state), { words: 3, characters: 5 })
+  editor.destroy()
+})
+
+test('the selection count treats hard breaks and paragraph boundaries as single characters', () => {
+  const editor = createEditor('unused')
+  const { paragraph, hardBreak } = editor.schema.nodes
+  const doc = editor.schema.topNodeType.create(null, [
+    paragraph.create(null, editor.schema.text('One')),
+    paragraph.create(null, [editor.schema.text('Two'), hardBreak.create(), editor.schema.text('three')]),
+  ])
+  editor.commands.setContent(doc.toJSON())
+  editor.commands.setTextSelection({ from: 2, to: doc.content.size - 1 })
+  assert.deepEqual(selectedTextCounts(editor.state), { words: 3, characters: 12 })
+
+  const { selection } = editor.state
+  const shorterDoc = editor.schema.topNodeType.create(null, paragraph.create(null, editor.schema.text('Hi')))
+  assert.equal(selectedTextCounts({ doc: shorterDoc, selection }), null)
+  editor.destroy()
+})
+
+test('the selection count includes the plain-text form of inline math', () => {
+  const editor = createEditor('unused')
+  loadAnnotatedMarkdown(editor, { text: 'Before area $x^2$ now After' })
+  const { doc } = editor.state
+  assert.equal(doc.firstChild.child(1).type.name, 'inlineMath')
+  editor.commands.setTextSelection({ from: 1 + 'Before '.length, to: doc.content.size - 1 - ' After'.length })
+  assert.deepEqual(selectedTextCounts(editor.state), { words: 3, characters: 14 })
+  editor.destroy()
+})
 
 test('the toolbar remeasures the same selection when editor layout or viewport changes', () => {
   const layout = [{}, {}, {}]
@@ -27,7 +74,7 @@ test('the toolbar remeasures the same selection when editor layout or viewport c
       disconnect() { observed.length = 0 }
     },
   })
-  const toolbar = { ownerDocument: { defaultView: viewport }, style: {} }
+  const toolbar = { ownerDocument: { defaultView: viewport }, offsetHeight: 33, style: {} }
   const editor = createEditor('Words in a paragraph with at least thirty characters.')
   editor.commands.setTextSelection({ from: 10, to: 30 })
   const editorView = { get state() { return editor.state }, coordsAtPos: pos => ({ left: x + pos, right: x + pos, top: 160 }) }
@@ -52,6 +99,26 @@ test('the toolbar remeasures the same selection when editor layout or viewport c
   x = 140
   viewport.dispatchEvent(new Event('resize'))
   assert.equal(toolbar.style.left, '255px')
+  editor.destroy()
+})
+
+test('the taller text toolbar stays clear of selections near the top of the editor', () => {
+  const viewport = Object.assign(new EventTarget(), {
+    innerWidth: 800,
+    ResizeObserver: class { observe() {} disconnect() {} },
+  })
+  const scroller = { getBoundingClientRect: () => ({ top: 52, bottom: 400 }) }
+  const toolbar = { ownerDocument: { defaultView: viewport }, offsetHeight: 53, style: {} }
+  const editor = createEditor('Words in a paragraph')
+  editor.commands.setTextSelection({ from: 1, to: 6 })
+  let top = 80
+  const editorView = { get state() { return editor.state }, coordsAtPos: () => ({ left: 180, right: 180, top, bottom: top + 24 }) }
+  const stop = observeSelectionToolbar(editorView, toolbar, [scroller])
+  assert.equal(toolbar.style.top, '110px')
+  top = 160
+  viewport.dispatchEvent(new Event('resize'))
+  assert.equal(toolbar.style.top, '101px')
+  stop()
   editor.destroy()
 })
 
@@ -144,6 +211,7 @@ test('a selected math block anchors the picker and converts edited LaTeX back to
   editor.commands.setNodeSelection(from)
   editor.view.dispatch(editor.state.tr.setNodeAttribute(from, 'latex', latex))
   assert.equal(selectedBlockStyle(editor.state), 'mathBlock')
+  assert.equal(selectedTextCounts(editor.state), null)
   const viewport = Object.assign(new EventTarget(), {
     innerWidth: 800,
     ResizeObserver: class { observe() {} disconnect() {} },
