@@ -14,7 +14,11 @@ export const isMathBlockSelection = selection => selection instanceof NodeSelect
 
 export function selectedTextCounts({ doc, selection }) {
   if (!(selection instanceof TextSelection) || selection.empty || selection.to > doc.content.size) return null
-  const text = doc.textBetween(selection.from, selection.to, '\n', node => node.type.name === 'hardBreak' ? '\n' : '')
+  const text = doc.textBetween(selection.from, selection.to, '\n', node => {
+    if (node.type.name === 'hardBreak') return '\n'
+    if (node.type.name === 'inlineMath') return node.type.spec.toText?.({ node }) ?? ''
+    return ''
+  })
   let characters = 0
   for (const _ of graphemes.segment(text)) characters++
   return { words: (text.match(/\S+/g) ?? []).length, characters }

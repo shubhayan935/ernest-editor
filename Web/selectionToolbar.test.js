@@ -52,6 +52,16 @@ test('the selection count treats hard breaks and paragraph boundaries as single 
   editor.destroy()
 })
 
+test('the selection count includes the plain-text form of inline math', () => {
+  const editor = createEditor('unused')
+  loadAnnotatedMarkdown(editor, { text: 'Before area $x^2$ now After' })
+  const { doc } = editor.state
+  assert.equal(doc.firstChild.child(1).type.name, 'inlineMath')
+  editor.commands.setTextSelection({ from: 1 + 'Before '.length, to: doc.content.size - 1 - ' After'.length })
+  assert.deepEqual(selectedTextCounts(editor.state), { words: 3, characters: 14 })
+  editor.destroy()
+})
+
 test('the toolbar remeasures the same selection when editor layout or viewport changes', () => {
   const layout = [{}, {}, {}]
   const observed = []
