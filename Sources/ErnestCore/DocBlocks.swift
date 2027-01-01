@@ -4,20 +4,23 @@ import Foundation
 /// A run of text with the inline formatting Ernest and Google Docs share.
 public struct DocSpan: Equatable, Sendable {
     public var text: String
-    public var bold = false, italic = false, strike = false, code = false
+    public var bold = false, italic = false, strike = false, code = false, math = false
     public var link: String?
+    var alternateMathWeight = false
 
-    public init(_ text: String, bold: Bool = false, italic: Bool = false, strike: Bool = false, code: Bool = false, link: String? = nil) {
+    public init(_ text: String, bold: Bool = false, italic: Bool = false, strike: Bool = false, code: Bool = false, math: Bool = false, link: String? = nil) {
         self.text = text
         self.bold = bold
         self.italic = italic
         self.strike = strike
         self.code = code
+        self.math = math
         self.link = link
     }
 
     func sameStyle(_ other: DocSpan) -> Bool {
-        bold == other.bold && italic == other.italic && strike == other.strike && code == other.code && link == other.link
+        bold == other.bold && italic == other.italic && strike == other.strike && code == other.code
+            && math == other.math && alternateMathWeight == other.alternateMathWeight && link == other.link
     }
 }
 
@@ -28,6 +31,7 @@ public enum DocBlock: Equatable, Sendable {
     case table([[[DocSpan]]])
     case image(String)
     case rule
+    case math(String)
 
     /// Compares only what survives a round trip through Google Docs.
     public var signature: String {
@@ -37,6 +41,7 @@ public enum DocBlock: Equatable, Sendable {
         case let .table(rows): "t|" + rows.map { $0.map(DocBlocks.key).joined(separator: "\u{1f}") }.joined(separator: "\u{1e}")
         case .image: "img"
         case .rule: "hr"
+        case let .math(text): "math|" + text
         }
     }
 }
@@ -64,7 +69,8 @@ public enum DocBlocks {
 
     static func key(_ spans: [DocSpan]) -> String {
         spans.map { span in
-            (span.bold ? "b" : "") + (span.italic ? "i" : "") + (span.strike ? "s" : "") + (span.code ? "c" : "")
+            let math = span.math ? (span.alternateMathWeight ? "m2" : "m") : ""
+            return (span.bold ? "b" : "") + (span.italic ? "i" : "") + (span.strike ? "s" : "") + (span.code ? "c" : "") + math
                 + "\u{1c}" + span.text + "\u{1c}" + (span.link ?? "")
         }.joined(separator: "\u{1d}")
     }
@@ -103,6 +109,13 @@ public enum DocBlocks {
             let line = lines[i], text = trimmed(i)
             if text.isEmpty { i += 1; continue }
             if text.hasPrefix("<!--") && text.hasSuffix("-->") { i += 1; continue }
+            if let equation = displayMath(lines, at: i) {
+                if !equation.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    blocks.append(.math(equation.text))
+                }
+                i = equation.end
+                continue
+            }
             if let fence = fence(text) {
                 var body: [String] = []
                 i += 1
@@ -155,7 +168,7 @@ public enum DocBlocks {
                         while next < lines.endIndex, trimmed(next).isEmpty { next += 1 }
                         guard next < lines.endIndex, listItem(lines[next]) != nil || indent(lines[next]) >= 2 else { break }
                         i = next
-                    } else if indent(lines[i]) >= 2 || !startsBlock(trimmed(i)), !items.isEmpty {
+                    } else if indent(lines[i]) >= 2 || !startsBlock(trimmed(i)), !items.isEmpty, displayMath(lines, at: i) == nil {
                         items[items.count - 1].text += " " + trimmed(i)
                         i += 1
                     } else { break }
@@ -168,7 +181,7 @@ public enum DocBlocks {
             }
             var paragraph = ""
             while i < lines.endIndex, !trimmed(i).isEmpty {
-                if !paragraph.isEmpty, startsBlock(trimmed(i)) { break }
+                if !paragraph.isEmpty, startsBlock(trimmed(i)) || displayMath(lines, at: i) != nil { break }
                 var piece = lines[i]
                 let hardBreak = piece.hasSuffix("\\") || piece.hasSuffix("  ")
                 if piece.hasSuffix("\\") { piece.removeLast() }
@@ -191,6 +204,17 @@ public enum DocBlocks {
             flush()
         }
         return blocks
+    }
+
+    private static func displayMath(_ lines: ArraySlice<String>, at index: Int) -> (text: String, end: Int)? {
+        let mathFence = #/ {0,3}\$\$[ \t]*/#
+        let line = lines[index]
+        if let match = line.wholeMatch(of: #/ {0,3}\$\$([^$].*?)\$\$[ \t]*/#) {
+            return (String(match.1).trimmingCharacters(in: .whitespaces), index + 1)
+        }
+        guard line.wholeMatch(of: mathFence) != nil,
+              let end = lines[(index + 1)...].firstIndex(where: { $0.wholeMatch(of: mathFence) != nil }) else { return nil }
+        return (lines[(index + 1)..<end].joined(separator: "\u{0b}"), end + 1)
     }
 
     static func fence(_ text: String) -> String? {
@@ -241,7 +265,7 @@ public enum DocBlocks {
         cells.append(current)
         if cells.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { cells.removeFirst() }
         if cells.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { cells.removeLast() }
-        return cells.map { normalize(pieces($0.trimmingCharacters(in: .whitespaces), link: link).compactMap(\.span)) }
+        return cells.map { normalize(pieces($0.trimmingCharacters(in: .whitespaces), inTable: true, link: link).compactMap(\.span)) }
     }
 
     enum Piece {
@@ -249,12 +273,88 @@ public enum DocBlocks {
         var span: DocSpan? { if case let .span(span) = self { span } else { nil } }
     }
 
-    static func pieces(_ text: String, link: (String) -> String?) -> [Piece] {
+    static func pieces(_ text: String, inTable: Bool = false, link: (String) -> String?) -> [Piece] {
         let chars = Array(text)
-        return inline(chars, chars.startIndex, chars.endIndex, DocSpan(""), link: link)
+        var previousMathWeight: Bool?
+        return inline(chars, chars.startIndex, chars.endIndex, DocSpan(""), inTable: inTable, link: link).map { piece in
+            guard case var .span(span) = piece, span.math else {
+                previousMathWeight = nil
+                return piece
+            }
+            span.alternateMathWeight = previousMathWeight == false
+            previousMathWeight = span.alternateMathWeight
+            return .span(span)
+        }
     }
 
-    private static func inline(_ c: [Character], _ from: Int, _ to: Int, _ style: DocSpan, link: (String) -> String?) -> [Piece] {
+    private static let namedEntities = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": "\u{a0}"]
+
+    private static func entity(_ chars: [Character], at start: Int, to end: Int) -> (String, Int)? {
+        var i = start + 1
+        while i < end, i - start <= 8, chars[i].isASCII, chars[i].isLetter || chars[i].isNumber || chars[i] == "#" { i += 1 }
+        guard i < end, chars[i] == ";" else { return nil }
+        let name = String(chars[(start + 1)..<i])
+        if let value = namedEntities[name] { return (value, i + 1) }
+        guard name.first == "#" else { return nil }
+        let digits = name.dropFirst(), hex = digits.first == "x" || digits.first == "X"
+        guard let value = UInt32(hex ? digits.dropFirst() : digits, radix: hex ? 16 : 10) else { return nil }
+        if value == 10 || value == 13 { return ("\u{0b}", i + 1) }
+        if value < 32, value != 9, value != 11 { return ("\u{fffd}", i + 1) }
+        return (UnicodeScalar(value).map(String.init) ?? "\u{fffd}", i + 1)
+    }
+
+    private static let latexEntities = ["&amp;": "&", "&#36;": "$", "&#96;": "`"]
+
+    private static func startsNumericLatex(_ text: String) -> Bool {
+        text.firstMatch(of: #/^(?:\\relax )*\.?[0-9]/#) != nil
+    }
+
+    static func encodeInlineMath(_ text: String, inTable: Bool) -> String {
+        var encoded = text.replacing(#/\\.|[&$`]/#) { match in
+            switch match.0 {
+            case "&": "&amp;"
+            case "$": "&#36;"
+            case "`": "&#96;"
+            default: String(match.0)
+            }
+        }
+        if inTable {
+            encoded = encoded.replacing(#/(\\*)\|/#) { match in
+                let slashes = String(match.1)
+                return slashes + slashes + "\\|"
+            }
+        }
+        return startsNumericLatex(text) ? "\\relax " + encoded : encoded
+    }
+
+    private static func inlineMath(_ chars: [Character], at start: Int, to end: Int) -> (String, Int)? {
+        guard start + 1 < end, !chars[start + 1].isWhitespace else { return nil }
+        func startsNumber(at index: Int) -> Bool {
+            guard index < end else { return false }
+            let digit = chars[index] == "." ? index + 1 : index
+            return digit < end && chars[digit].isASCII && chars[digit].isNumber
+        }
+        var i = start + 1
+        while i < end, !chars[i].isNewline {
+            switch chars[i] {
+            case "$":
+                guard i > start + 1, !chars[i - 1].isWhitespace,
+                      !startsNumber(at: start + 1) || !startsNumber(at: i + 1) else { return nil }
+                let text = String(chars[(start + 1)..<i])
+                let source = text.hasPrefix("\\relax ") && startsNumericLatex(text) ? String(text.dropFirst(7)) : text
+                return (source.replacing(#/\\.|&(?:amp|#36|#96);/#) { latexEntities[String($0.0)] ?? String($0.0) }, i + 1)
+            case "`": return nil
+            case "\\":
+                guard i + 1 < end, !chars[i + 1].isNewline else { return nil }
+                i += 2
+            default: i += 1
+            }
+        }
+        return nil
+    }
+
+    private static func inline(_ c: [Character], _ from: Int, _ to: Int, _ style: DocSpan,
+                               inTable: Bool, link: (String) -> String?) -> [Piece] {
         var result: [Piece] = []
         var literal = ""
         func emit() {
@@ -313,6 +413,26 @@ public enum DocBlocks {
             if ch == "\\", i + 1 < to {
                 if c[i + 1].isPunctuation || c[i + 1].isSymbol { literal.append(c[i + 1]); i += 2; continue }
             }
+            if ch == "&", let (value, end) = entity(c, at: i, to: to) {
+                literal += value
+                i = end
+                continue
+            }
+            if ch == "$" {
+                if let (formula, end) = inlineMath(c, at: i, to: to) {
+                    emit()
+                    var span = style
+                    span.text = inTable ? formula.replacing(#/(\\*)\|/#) {
+                        String(repeating: "\\", count: $0.1.count / 2) + "|"
+                    } : formula
+                    span.math = true
+                    result.append(.span(span))
+                    i = end
+                    continue
+                }
+                repeat { literal.append("$"); i += 1 } while i < to && c[i] == "$"
+                continue
+            }
             if ch == "`" {
                 var n = 0
                 while i + n < to, c[i + n] == "`" { n += 1 }
@@ -350,7 +470,7 @@ public enum DocBlocks {
                 emit()
                 var inner = style
                 inner.link = link(target.url)
-                result += inline(c, i + 1, close, inner, link: link)
+                result += inline(c, i + 1, close, inner, inTable: inTable, link: link)
                 i = target.end
                 continue
             }
@@ -380,7 +500,7 @@ public enum DocBlocks {
                 emit()
                 var inner = style
                 apply(&inner)
-                result += inline(c, i + token.count, end, inner, link: link)
+                result += inline(c, i + token.count, end, inner, inTable: inTable, link: link)
                 i = end + token.count
                 matched = true
                 break
@@ -394,6 +514,32 @@ public enum DocBlocks {
     }
 
     // MARK: Google Docs
+
+    static let mathFont = "STIX Two Text"
+    static let alternateMathWeight = 500
+
+    static func isMath(_ style: [String: Any]) -> Bool {
+        (style["weightedFontFamily"] as? [String: Any])?["fontFamily"] as? String == mathFont
+    }
+
+    static func hasAlternateMathWeight(_ style: [String: Any]) -> Bool {
+        (style["weightedFontFamily"] as? [String: Any])?["weight"] as? Int == alternateMathWeight
+    }
+
+    static func displayMath(in paragraph: [String: Any]) -> String? {
+        let style = paragraph["paragraphStyle"] as? [String: Any] ?? [:]
+        guard style["alignment"] as? String == "CENTER", paragraph["bullet"] == nil, GoogleDocs.headingLevel(style) == 0 else { return nil }
+        var text = ""
+        for element in paragraph["elements"] as? [[String: Any]] ?? [] {
+            guard let run = element["textRun"] as? [String: Any] else { return nil }
+            let content = (run["content"] as? String ?? "").replacingOccurrences(of: "\n", with: "")
+            guard !content.isEmpty else { continue }
+            let textStyle = run["textStyle"] as? [String: Any] ?? [:]
+            guard isMath(textStyle), textStyle["link"] == nil else { return nil }
+            text += content
+        }
+        return text.isEmpty ? nil : text
+    }
 
     /// Reads a Google Docs tab (its `documentTab`) into blocks with their index ranges.
     public static func elements(_ tab: [String: Any], link: (String) -> String? = normalizeLink) -> [DocElement] {
@@ -443,6 +589,7 @@ public enum DocBlocks {
                               link: (String) -> String?) -> DocBlock? {
         let elements = paragraph["elements"] as? [[String: Any]] ?? []
         if elements.contains(where: { $0["horizontalRule"] != nil }) { return .rule }
+        if let text = displayMath(in: paragraph) { return .math(text) }
         let (spansRaw, image) = runs(paragraph, objects: objects, link: link)
         let spans = normalize(spansRaw)
         let style = paragraph["paragraphStyle"] as? [String: Any] ?? [:]
@@ -451,7 +598,7 @@ public enum DocBlocks {
             return .item(level: level, ordered: GoogleDocs.isOrdered(lists, listID, level), task: false, spans: spans)
         }
         if spans.isEmpty { return image.map(DocBlock.image) }
-        if spans.count == 1, spans[0].text == ruleText, !spans[0].sameStyle(DocSpan("", link: "x")) { return .rule }
+        if spans.count == 1, !spans[0].math, spans[0].text == ruleText, !spans[0].sameStyle(DocSpan("", link: "x")) { return .rule }
         let heading = GoogleDocs.headingLevel(style)
         let indent = ((style["indentStart"] as? [String: Any])?["magnitude"] as? Double) ?? 0
         return .paragraph(heading: heading, quote: heading == 0 && indent > 0, spans: spans)
@@ -467,6 +614,8 @@ public enum DocBlocks {
                 span.italic = style["italic"] as? Bool ?? false
                 span.strike = style["strikethrough"] as? Bool ?? false
                 span.code = GoogleDocs.isMonospace(style)
+                span.math = isMath(style)
+                span.alternateMathWeight = span.math && hasAlternateMathWeight(style)
                 if let value = style["link"] as? [String: Any] {
                     if let url = value["url"] as? String { span.link = link(url) }
                     else if let tab = value["tabId"] as? String { span.link = "tab:" + tab }
