@@ -315,7 +315,7 @@ public struct Library {
     }
 
     private func revision(of document: [String: Any]) throws -> String {
-        let keys = ["markdown", "comments", "marks", "canvases", "undo", "redo", "historyVersion"]
+        let keys = ["markdown", "comments", "marks", "outline", "canvases", "undo", "redo", "historyVersion"]
         let data = try JSONSerialization.data(withJSONObject: document.filter { keys.contains($0.key) }, options: [.sortedKeys])
         return SHA256.hash(data: data).description
     }
@@ -381,7 +381,7 @@ public struct Library {
         var value = metadata
         value.removeValue(forKey: "markdown")
         value.removeValue(forKey: "canvases")
-        for key in ["comments", "marks", "undo", "redo", "historyVersion"] where sidecars[key] != nil {
+        for key in ["comments", "marks", "outline", "undo", "redo", "historyVersion"] where sidecars[key] != nil {
             value[key] = sidecars[key]
         }
         var savedCanvases = metadata["canvases"] as? [String: Any] ?? [:]
