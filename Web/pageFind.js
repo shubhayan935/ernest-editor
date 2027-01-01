@@ -2,6 +2,14 @@ import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 
+export function isPageFindOpen(overlay) {
+  return overlay === 'find' || overlay === 'replace'
+}
+
+export function pageFindOverlay(overlay, action) {
+  return action === 'find' && isPageFindOpen(overlay) ? '' : action
+}
+
 export function findTextMatches(doc, query) {
   if (!query) return []
   const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
