@@ -15,7 +15,7 @@ import { handleHistoryKey } from './historyKeys'
 import { editorCommentThread, handleEditorLinkClick, handleEditorLinkDOMClick, handleInlineMathLinkClick, observeEditorLinkHover } from './editorLinks'
 import { externalizeInlineImages, replaceInlineImages } from './imageAssets'
 import { noteKey, pasteSingleLineNote, singleLineNote } from './noteKeys'
-import { findTextMatches, pageFindKey, restoreFindFocus } from './pageFind'
+import { findTextMatches, isPageFindOpen, pageFindKey, pageFindOverlay, restoreFindFocus } from './pageFind'
 import { createPageHistory } from './pageHistory'
 import { compactHistory, isTypingChange, recordEdit, takeEditTiming } from './saveHistory'
 import { createTabScroll } from './tabScroll'
@@ -114,7 +114,7 @@ function App() {
   const [importing, setImporting] = useState('')
   const linkPreviewCard = useRef(null)
   const composingComment = overlay === 'comment'
-  const findOpen = overlay === 'find' || overlay === 'replace'
+  const findOpen = isPageFindOpen(overlay)
   const hasCommentPane = composingComment || comments.length > 0
   const commentPaneOpen = composingComment || (!focus && showComments && hasCommentPane)
   const outlineOpen = !focus && showOutline && Boolean(active)
@@ -1040,7 +1040,12 @@ function App() {
         else { setQuery(''); setOverlay('search') }
         break
       }
-      case 'find': case 'replace': setQuery(''); setOverlay(action); break
+      case 'find': case 'replace': {
+        const next = pageFindOverlay(overlay, action)
+        if (next) { setQuery(''); setOverlay(next) }
+        else closeFind()
+        break
+      }
       case 'findNext': findAt(); break
       case 'findPrevious': findAt(-1); break
       case 'bold': chain().toggleBold().run(); break

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Editor } from '@tiptap/core'
 import { EditorState } from '@tiptap/pm/state'
 import { markdownExtensions } from './markdown.js'
-import { findTextMatches, PageFind, pageFindKey, restoreFindFocus } from './pageFind.js'
+import { findTextMatches, PageFind, pageFindKey, pageFindOverlay, restoreFindFocus } from './pageFind.js'
 
 function createState(content) {
   const editor = new Editor({ element: null, extensions: [...markdownExtensions, PageFind], content, contentType: 'markdown' })
@@ -11,6 +11,20 @@ function createState(content) {
   editor.destroy()
   return state
 }
+
+test('the find command toggles the find bar, including in replace mode', () => {
+  const opened = pageFindOverlay('', 'find')
+  assert.equal(opened, 'find')
+  assert.equal(pageFindOverlay(opened, 'find'), '')
+  assert.equal(pageFindOverlay('replace', 'find'), '')
+  assert.equal(pageFindOverlay('search', 'find'), 'find')
+})
+
+test('find and replace still opens or switches to replace mode', () => {
+  assert.equal(pageFindOverlay('', 'replace'), 'replace')
+  assert.equal(pageFindOverlay('find', 'replace'), 'replace')
+  assert.equal(pageFindOverlay('replace', 'replace'), 'replace')
+})
 
 test('find matches literal text case-insensitively across inline formatting with correct document offsets', () => {
   const { doc } = createState('İ A**B**? ab?\n\na\n\nb?')
