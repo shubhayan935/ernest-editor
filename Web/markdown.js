@@ -75,7 +75,14 @@ const AlignedListItem = ListItem.extend({
       tokens: token.tokens.map(child => child.type === 'text' ? { ...child, type: 'paragraph' } : child),
     }, h)
   },
-  renderMarkdown: (node, h, ctx) => ListItem.config.renderMarkdown(node, separateListImages(h), ctx),
+  renderMarkdown(node, h, ctx) {
+    const markdown = ListItem.config.renderMarkdown(node, separateListImages(h), ctx)
+    const first = node.content?.[0]
+    if (first?.type === 'paragraph' && !first.content?.length && textAlignSuffix(first)) {
+      return markdown.replace(/^(\S+ )&nbsp;&nbsp;/, '$1&nbsp;')
+    }
+    return markdown
+  },
 })
 
 export const AlignedTaskItem = TaskItem.extend({

@@ -75,6 +75,19 @@ test('headings with hard breaks reopen as one heading with the original alignmen
   editor.destroy()
 })
 
+test('blank aligned nested bullet and numbered items use a single empty marker', () => {
+  for (const type of ['bulletList', 'orderedList']) {
+    const editor = createEditor({ type: 'doc', content: [{
+      type, content: [{ type: 'listItem', content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Parent' }] },
+        { type, content: [{ type: 'listItem', content: [{ type: 'paragraph', attrs: { textAlign: 'right' } }] }] },
+      ] }],
+    }] })
+    assert.match(roundTrip(editor), / \&nbsp;<!-- ernest:align right -->$/)
+    editor.destroy()
+  }
+})
+
 test('image Markdown preserves widths, alignment, and asset paths without changing standard images', async () => {
   const dataURL = 'data:image/png;base64,abc123=='
   const name = 'f'.repeat(64) + '.png'
