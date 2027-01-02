@@ -340,3 +340,14 @@ import Testing
     let hits = index.search("", hint: parseHint("last week"))
     #expect(hits.filter { $0.kind == "passage" }.map(\.passage) == ["Tea & toast"])
 }
+
+@Test func searchIndexesMultilineHeadingsAsReadablePassages() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    try library.create(title: "Draft", markdown: "## **First line**<br>Second line<br><!-- ernest:align center -->")
+    let index = try SearchIndex(at: root.appendingPathComponent(".search.sqlite"))
+    index.rebuild(library)
+    let headings = index.search("Second", hint: nil).filter { $0.kind == "heading" }
+    #expect(headings.map(\.passage) == ["First line Second line"])
+}

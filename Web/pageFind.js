@@ -25,9 +25,10 @@ export function findTextMatches(doc, query) {
       text = ''
     }
     node.forEach((child, offset) => {
-      if (!child.isText) { collect(); return }
+      const value = child.isText ? child.text : child.type.name === 'hardBreak' ? ' ' : null
+      if (value === null) { collect(); return }
       if (!text) start = pos + 1 + offset
-      text += child.text
+      text += value
     })
     collect()
     return false

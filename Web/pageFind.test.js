@@ -33,6 +33,14 @@ test('find matches literal text case-insensitively across inline formatting with
   assert.deepEqual(matches.map(({ from, to }) => doc.textBetween(from, to)), ['AB?', 'ab?'])
 })
 
+test('a search passage spanning heading lines selects the original text and hard break', () => {
+  const { doc } = createState('## **First line**<br>Second line<br><!-- ernest:align center -->')
+  const matches = findTextMatches(doc, 'First line Second line')
+  assert.deepEqual(matches, [{ from: 1, to: doc.firstChild.nodeSize - 2 }])
+  assert.equal(doc.textBetween(matches[0].from, matches[0].to, '', '\n'), 'First line\nSecond line')
+  assert.deepEqual(findTextMatches(doc, 'First lineSecond line'), [])
+})
+
 test('find decorates every match, wraps navigation both ways, and clears without editing the document', () => {
   let state = createState('Sun moon sun\n\nSUN')
   const doc = state.doc, selection = state.selection

@@ -71,7 +71,14 @@ public final class SearchIndex {
             if let marker = text.range(of: #"^[-+*] \[[ xX]\] "#, options: .regularExpression) {
                 add("todo", page.title, String(text[marker.upperBound...]), state: text.contains("[ ]") ? "open" : "done")
             } else if text.hasPrefix("#") {
-                add("heading", page.title, text.trimmingCharacters(in: CharacterSet(charactersIn: "# ")))
+                let heading = text.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+                let passage = if heading.contains(/<br\s*\/?>/.ignoresCase()) {
+                    DocBlocks.pieces(heading, link: { _ in nil }).compactMap(\.span?.text).joined()
+                        .replacingOccurrences(of: "\u{0b}", with: " ").trimmingCharacters(in: .whitespaces)
+                } else {
+                    heading
+                }
+                add("heading", page.title, passage)
             } else if !text.hasPrefix("<!--"), let passage = cleanPassage(text) {
                 add("passage", page.title, passage)
             }
