@@ -290,9 +290,50 @@ import Testing
     let child = try library.create(title: "AGENTS", parent: page)
     #expect(child == "AGENTS 2/AGENTS.md")
     #expect(library.pages().contains { $0.id == child })
-    try Data("Previous guide".utf8).write(to: guide)
+    try Data("# Ernest library\nPrevious guide".utf8).write(to: guide)
     try library.syncAgentGuide()
     #expect(try String(contentsOf: guide, encoding: .utf8) == contents)
+    #expect(Set(library.pages().map(\.id)) == [page, child])
+}
+
+@Test(arguments: [false, true])
+func agentGuideBackfillPreservesAnExistingUserPage(withSidecars: Bool) throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let library = try Library(root: root)
+    let guide = library.root.appendingPathComponent("AGENTS.md")
+    let subpages = guide.deletingPathExtension()
+    let body = withSidecars ? "# Ernest library\nMy own notes" : "# My own notes"
+    let canvas = UUID().uuidString
+    try Data(body.utf8).write(to: guide)
+    if withSidecars {
+        let metadata: [String: Any] = ["title": "My notes", "canvasIDs": [canvas]]
+        try JSONSerialization.data(withJSONObject: metadata)
+            .write(to: library.root.appendingPathComponent(".AGENTS.md.ernest.json"))
+        try Data(#"{"nodes":[]}"#.utf8)
+            .write(to: library.root.appendingPathComponent(".AGENTS.md.canvas-\(canvas).json"))
+        try fm.createDirectory(at: subpages, withIntermediateDirectories: false)
+        try Data("Child notes".utf8).write(to: subpages.appendingPathComponent("Child.md"))
+    }
+
+    try library.syncAgentGuide()
+    try library.syncAgentGuide()
+    let page = "AGENTS 2.md"
+    #expect(try String(contentsOf: guide, encoding: .utf8).contains("Ernest manages both"))
+    #expect(try library.markdown(page) == body)
+    let canvases = withSidecars ? " canvases=\".AGENTS 2.md.canvas-\(canvas).json\"" : ""
+    #expect(try String(contentsOf: library.url(page), encoding: .utf8) == body
+            + "\n\n<!-- ernest: sidecar=\".AGENTS 2.md.ernest.json\"\(canvases) guide=\"AGENTS.md\" -->\n")
+    if withSidecars {
+        let document = try library.read(page)
+        #expect(document["title"] as? String == "My notes")
+        #expect((document["canvases"] as? [String: Any])?[canvas] != nil)
+        #expect(try library.markdown("AGENTS 2/Child.md") == "Child notes")
+        #expect(try String(contentsOf: library.url("AGENTS 2/Child.md"), encoding: .utf8)
+                .hasSuffix("<!-- ernest: sidecar=\".Child.md.ernest.json\" guide=\"../AGENTS.md\" -->\n"))
+        #expect(!fm.fileExists(atPath: subpages.path))
+    }
 }
 
 @Test func referencesStayOnDiskWithoutChangingEditorMarkdownOrRevisions() throws {

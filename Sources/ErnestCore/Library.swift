@@ -185,7 +185,15 @@ public struct Library {
     public func syncAgentGuide() throws {
         let guide = root.appendingPathComponent(Self.guideName)
         let contents = Data(Self.agentGuide.utf8)
-        if (try? Data(contentsOf: guide)) != contents {
+        var existing = fm.fileExists(atPath: guide.path) ? try Data(contentsOf: guide) : nil
+        if let data = existing,
+           !data.starts(with: "# Ernest library\n".utf8)
+            || fm.fileExists(atPath: sidecar(guide).path)
+            || fm.fileExists(atPath: guide.deletingPathExtension().path) {
+            try move(guide, to: availableFile(in: root, title: "AGENTS"))
+            existing = nil
+        }
+        if existing != contents {
             try contents.write(to: guide, options: .atomic)
         }
         var failure: Error?
