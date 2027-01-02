@@ -137,6 +137,21 @@ test('images after text in bullet, numbered, and task items remain separate bloc
   }
 })
 
+test('numbered items do not treat continuation indentation after images as text', () => {
+  for (const width of [null, 120]) {
+    const editor = createEditor({ type: 'doc', content: [{
+      type: 'orderedList', attrs: { start: 100 }, content: [{ type: 'listItem', content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Before' }] },
+        { type: 'image', attrs: { src: 'chart.png', alt: 'Chart', width } },
+        { type: 'paragraph', content: [{ type: 'text', text: 'After' }] },
+        { type: 'paragraph', content: [{ type: 'text', text: 'Bold', marks: [{ type: 'bold' }] }] },
+      ] }],
+    }] })
+    roundTrip(editor)
+    editor.destroy()
+  }
+})
+
 test('text alignment updates only participating blocks, works at a caret, and rejects invalid commands', () => {
   const editor = createEditor('First\n\n## Second\n\nThird\n\n```\nCode\n```')
   const { doc } = editor.state

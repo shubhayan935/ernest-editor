@@ -1,5 +1,6 @@
 import Heading from '@tiptap/extension-heading'
 import ListItem from '@tiptap/extension-list-item'
+import OrderedList from '@tiptap/extension-ordered-list'
 import Paragraph from '@tiptap/extension-paragraph'
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
 import TaskItem from '@tiptap/extension-task-item'
@@ -85,6 +86,28 @@ const AlignedListItem = ListItem.extend({
   },
 })
 
+const AlignedOrderedList = OrderedList.extend({
+  parseMarkdown(token, h) {
+    if (!token.ordered) return []
+    const items = token.items?.map(item => {
+      let afterImage = false
+      return { ...item, tokens: item.tokens?.map(child => {
+        if (child.type !== 'paragraph') return child
+        const [first, ...rest] = child.tokens ?? []
+        if (first?.type === 'image' && (child.tokens.length === 1 || imageMarkdownAttributes(child.tokens))) {
+          afterImage = true
+        } else if (afterImage && first?.type === 'text' && first.text.startsWith(' ')) {
+          return { ...child, tokens: first.text.length === 1 ? rest : [
+            { ...first, raw: first.raw.slice(1), text: first.text.slice(1) }, ...rest,
+          ] }
+        }
+        return child
+      }) }
+    })
+    return OrderedList.config.parseMarkdown({ ...token, items }, h)
+  },
+})
+
 export const AlignedTaskItem = TaskItem.extend({
   parseMarkdown(token, h) {
     const { tokens, textAlign } = takeTextAlignment(token.tokens)
@@ -140,8 +163,8 @@ const MarkdownTable = Table.extend({
 })
 
 export const markdownExtensions = [
-  StarterKit.configure({ paragraph: false, heading: false, listItem: false, codeBlock: false, undoRedo: false, link: { openOnClick: false, protocols: ['ernest'] } }),
-  AlignedParagraph, AlignedHeading, AlignedListItem, TextAlign,
+  StarterKit.configure({ paragraph: false, heading: false, listItem: false, orderedList: false, codeBlock: false, undoRedo: false, link: { openOnClick: false, protocols: ['ernest'] } }),
+  AlignedParagraph, AlignedHeading, AlignedListItem, AlignedOrderedList, TextAlign,
   HighlightedCodeBlock,
   MathBlock, InlineMath,
   ErnestMarkdown.configure({ markedOptions: { gfm: true } }),
