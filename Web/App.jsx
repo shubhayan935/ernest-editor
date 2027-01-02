@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
 import { NodeSelection, Selection, TextSelection } from '@tiptap/pm/state'
 import { native } from './bridge'
+import { alignments, isImageSelection, selectedTextAlignments } from './alignment'
 import { activeOutlineKey, canAnchorComment, canAnchorOutline, changeOutlinePassage, commentAtCaret, commentDraftAnchor, outlinePassage, outlinePassages } from './annotations'
 import { blockElements, installBlockDrag } from './blockDrag'
 import { commentNavigationShortcut } from './commentKeys'
@@ -25,7 +26,7 @@ import { animatePositions, capturePositions } from './motion'
 import { OutlineSidebar } from './OutlineSidebar'
 import { clampOutlineWidth, deleteOutlinePoint, editOutlinePoint, fitOutlinePanels, insertOutlinePoint, moveOutlinePoint, outlineCommentSpace, outlineDefaultWidth, outlineWidthLimit } from './outline'
 import { Icon } from './icons'
-import { blockStyles, convertBlockStyle, isMathBlockSelection, observeSelectionToolbar, selectedBlockStyle, selectedTextCounts } from './selectionToolbar'
+import { blockStyles, convertBlockStyle, hasSelectionToolbar, isMathBlockSelection, observeSelectionToolbar, selectedBlockStyle, selectedTextCounts } from './selectionToolbar'
 import { ConnectUpdates, Shipped, UpdateLogo, UpdateToast, Updating } from './UpdateUI'
 import { GoogleDocsLogo } from './GoogleDocs'
 import { isGoogleDocLink, pageLink } from './googleDocsLinks.js'
@@ -51,6 +52,14 @@ const pageDragType = 'text/x-ernest-page'
 const tabDragType = 'text/x-ernest-tab'
 const appearances = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]
 const pageWidths = [[0, 'Narrow'], [1, 'Normal'], [2, 'Wide']]
+const alignmentLabels = { left: 'Align left', center: 'Align center', right: 'Align right', justify: 'Justify' }
+
+function AlignmentIcon({ align }) {
+  const start = { left: 2, center: 4, right: 6, justify: 2 }[align]
+  return <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
+    <path d={`M2 3h12 M${start} 6.3h${align === 'justify' ? 12 : 8} M2 9.7h12 M${start} 13h${align === 'justify' ? 12 : 8}`} />
+  </svg>
+}
 
 function App() {
   const [pages, setPages] = useState([])
@@ -284,6 +293,14 @@ function App() {
 
   const toolbarSelection = !overlay && !slash && !menu && selection
   const mathToolbar = isMathBlockSelection(toolbarSelection)
+  const imageToolbar = isImageSelection(toolbarSelection)
+  const textAlignment = useEditorState({
+    editor,
+    selector: ({ editor }) => {
+      if (!(editor?.state.selection instanceof TextSelection) || editor.state.selection.empty) return ''
+      return [...selectedTextAlignments(editor.state)].join(' ')
+    },
+  })
   const selectionCounts = toolbarSelection && selectedTextCounts(editor.state)
   useLayoutEffect(() => {
     if (!editor || !toolbarSelection) return
@@ -358,7 +375,7 @@ function App() {
     }
     const currentSelection = editor.state.selection
     const { from, to, empty, $from } = currentSelection
-    setSelection(isMathBlockSelection(currentSelection) || (!empty && currentSelection instanceof TextSelection) ? currentSelection : null)
+    setSelection(hasSelectionToolbar(currentSelection) ? currentSelection : null)
     if (empty && $from.parent.isTextblock && $from.parent.type.name !== 'codeBlock') {
       const start = Math.max(0, $from.parentOffset - 57)
       const text = $from.parent.textBetween(start, $from.parentOffset, undefined, '\ufffc')
@@ -1380,6 +1397,13 @@ function App() {
     endPageDrag()
     setTodo(id, enabled).catch(() => {})
   }
+  function applyAlignment(align, image) {
+    const chain = editor.chain().focus(null, { scrollIntoView: false })
+    if (image) chain.setImageAlign(align).run()
+    else chain.setTextAlign(align).run()
+    inspect()
+  }
+
   function openContextMenu(event) {
     event.preventDefault()
     const target = event.target
@@ -1423,6 +1447,17 @@ function App() {
       ]
     } else if (input && !input.disabled && !input.readOnly) {
       items = clipboard(input, input.selectionStart !== input.selectionEnd)
+    } else if (editor?.isEditable && editor.view.dom.contains(target) && target.closest('.local-image-frame')) {
+      const image = target.closest('.local-image')
+      const view = editor.view
+      const pos = view.posAtDOM(image, 0)
+      if (view.state.doc.nodeAt(pos)?.type.name === 'image') {
+        editor.commands.setNodeSelection(pos)
+        items = [
+          ...clipboard(view.dom, true),
+          null, ...alignments.map(align => row(alignmentLabels[align], () => applyAlignment(align, true))),
+        ]
+      }
     } else if (editor?.isEditable && editor.view.dom.contains(target) && !target.closest('[contenteditable=false]')) {
       const view = editor.view
       const { from, to } = view.state.selection
@@ -1437,6 +1472,9 @@ function App() {
           ['Bold', 'bold'], ['Italic', 'italic'], ['Underline', 'underline'], ['Strikethrough', 'strike'],
           ['Inline code', 'code'], ['Hyperlink', 'link'], ['Comment', 'comment'],
         ].map(([label, action]) => row(label, () => doRun(action))))
+      }
+      if (selectedTextAlignments(view.state).size) {
+        items.push(null, ...alignments.map(align => row(alignmentLabels[align], () => applyAlignment(align, false))))
       }
     }
     setSelection(null)
@@ -1558,7 +1596,7 @@ function App() {
       </div>
       <div className="page-workspace">
       <main ref={scroller} className="scroll" onScroll={() => {
-        if (selection && !isMathBlockSelection(selection)) setSelection(null)
+        if (selection instanceof TextSelection) setSelection(null)
         if (slash) setSlash(null)
       }}>
         <div className="page-area" ref={pageArea} data-comments-open={hasCommentPane ? commentPaneOpen : undefined}>
@@ -1655,10 +1693,10 @@ function App() {
         {selectionCounts.words} {selectionCounts.words === 1 ? 'word' : 'words'} · {selectionCounts.characters} {selectionCounts.characters === 1 ? 'character' : 'characters'}
       </div>}
       <div className="selection-actions">
-        <Dropdown label="Block style" options={blockStyles} value={selectedBlockStyle(editor.state)}
+        {!imageToolbar && <Dropdown label="Block style" options={blockStyles} value={selectedBlockStyle(editor.state)}
           placeholder="Block style" align="start"
-          change={value => convertBlockStyle(editor, value, { scroller: typewriter ? null : scroller.current })} />
-        {!mathToolbar && <>
+          change={value => convertBlockStyle(editor, value, { scroller: typewriter ? null : scroller.current })} />}
+        {!mathToolbar && !imageToolbar && <>
           <Button label="Bold" onClick={() => doRun('bold')}><b>B</b></Button>
           <Button label="Italic" onClick={() => doRun('italic')}><i>I</i></Button>
           <Button label="Underline" onClick={() => doRun('underline')}><u>U</u></Button>
@@ -1666,6 +1704,13 @@ function App() {
           <Button icon="link" label="Hyperlink" onClick={() => doRun('link')} />
           <Button icon="comment" label="Comment" onClick={() => doRun('comment')} />
         </>}
+        {(imageToolbar || (!mathToolbar && textAlignment)) && <div className="alignment-actions" role="group" aria-label="Alignment">
+          {alignments.map(align => <Button key={align} label={alignmentLabels[align]}
+            aria-pressed={(imageToolbar ? toolbarSelection.node.attrs.align : textAlignment) === align}
+            onClick={() => applyAlignment(align, imageToolbar)}><AlignmentIcon align={align} /></Button>)}
+          {imageToolbar && toolbarSelection.node.attrs.width !== null && <Button label="Reset size"
+            onClick={() => editor.chain().focus(null, { scrollIntoView: false }).setImageWidth(null).run()}>↶</Button>}
+        </div>}
       </div>
     </div>}
     {slash && !overlay && <div ref={slashMenu} className="slash-menu" role="listbox" aria-label="Slash commands">

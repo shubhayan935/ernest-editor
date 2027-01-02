@@ -178,6 +178,17 @@ article{min-width:0}
 .tiptap hr{border:0;border-top:1px solid var(--border);margin:1em 0}.tiptap a{color:var(--accent)}
 .tiptap a:is([href^="http:" i],[href^="https:" i],[href^="mailto:" i],[href^="ernest://page/"]){cursor:pointer}
 .tiptap img{max-width:100%;border-radius:4px}.tiptap mark{color:inherit;background:var(--comment)}
+.tiptap .local-image{outline:none}
+.local-image-frame{position:relative;width:fit-content;max-width:100%;border-radius:4px}
+.local-image-frame img{display:block;width:100%;height:auto}
+.local-image[data-align=center] .local-image-frame{margin-inline:auto}
+.local-image[data-align=right] .local-image-frame{margin-inline-start:auto}
+.local-image.ProseMirror-selectednode .local-image-frame{outline:1px solid var(--text);outline-offset:2px}
+.image-resize-handle{position:absolute;inset-block:0;width:16px;display:grid;place-items:center;touch-action:none;cursor:ew-resize;opacity:0;pointer-events:none}
+.image-resize-handle[data-edge=left]{left:-8px}
+.image-resize-handle[data-edge=right]{right:-8px}
+.image-resize-handle::after{content:'';width:5px;height:24px;max-height:75%;border-radius:4px;background:var(--text);box-shadow:0 0 0 1px var(--bg)}
+.tiptap[contenteditable=true] .local-image:not([data-align=justify]) :is(.local-image-frame:hover,.ProseMirror-selectednode .local-image-frame) .image-resize-handle{opacity:1;pointer-events:auto}
 .find-match{background:color-mix(in srgb,var(--tint-3) 78%,var(--ink-3));color:var(--text)}
 .find-match-active{background:#efc66f;color:#302315}
 .comment-mark{background:var(--comment);cursor:pointer}
@@ -200,6 +211,9 @@ kbd{display:inline-flex;align-items:center;justify-content:center;background:var
 .selection-count{padding:4px 8px 2px;color:var(--text2);font-size:11px;line-height:14px;text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums}
 .selection-actions{display:flex}
 .selection-toolbar .icon-button{color:var(--text);width:32px}
+.alignment-actions{display:flex}
+.selection-actions>:not(.alignment-actions) + .alignment-actions{margin-inline-start:3px;padding-inline-start:3px;border-inline-start:1px solid var(--border)}
+.selection-toolbar .icon-button[aria-pressed=true]{background:var(--selection)}
 .selection-toolbar .dropdown-trigger{height:28px;background:transparent;white-space:nowrap}
 .selection-toolbar .dropdown-trigger:is(:hover,:focus-visible,[aria-expanded=true]){background:var(--selection)}
 .selection-toolbar .dropdown-trigger:focus-visible{text-decoration:none}
