@@ -58,3 +58,16 @@ test('outline text fields use page history instead of native textarea history', 
   assert.deepEqual(press('z', { target: textarea }), [true, ['undo']])
   assert.deepEqual(press('Z', { target: textarea, shiftKey: true }), [true, ['redo']])
 })
+
+test('the page title textarea uses page history while ordinary textareas keep native history', () => {
+  function textarea(className) {
+    return {
+      closest(selector) {
+        return selector.split(', ').some(part => part.startsWith('textarea') && !part.includes(`:not(.${className})`))
+      },
+    }
+  }
+  assert.deepEqual(press('z', { target: textarea('page-title') }), [true, ['undo']])
+  assert.deepEqual(press('Z', { target: textarea('page-title'), shiftKey: true }), [true, ['redo']])
+  assert.deepEqual(press('z', { target: textarea('other') }), [false, []])
+})
