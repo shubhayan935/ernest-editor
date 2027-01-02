@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import ErnestCore
@@ -195,8 +196,11 @@ import Testing
         "canvases": [canvas: ["nodes": []]],
         "undo": [["text": ""]],
     ])
-    #expect(try String(contentsOf: library.url(id), encoding: .utf8) == original)
+    #expect(try String(contentsOf: library.url(id), encoding: .utf8) == original
+            + "\n\n<!-- ernest: sidecar=\".Draft.md.ernest.json\" canvases=\".Draft.md.canvas-\(canvas).json\" guide=\"AGENTS.md\" -->\n")
     let renamed = try library.rename(id, title: "Essay")
+    #expect(try String(contentsOf: library.url(renamed), encoding: .utf8) == original
+            + "\n\n<!-- ernest: sidecar=\".Essay.md.ernest.json\" canvases=\".Essay.md.canvas-\(canvas).json\" guide=\"AGENTS.md\" -->\n")
     #expect(!library.pages().contains { $0.id == child })
     #expect(library.pages().contains { $0.id == "Essay/Child.md" })
     let deleted = try #require(try library.remove(renamed))
@@ -256,9 +260,124 @@ import Testing
     let markdown = "<!-- ernest:canvas \(canvas) -->"
     try library.save(page, markdown: markdown, previous: "", sidecars: ["canvases": [canvas: ["nodes": []]]])
     try library.save(page, markdown: "", previous: markdown, sidecars: ["canvases": [:]])
+    #expect(try String(contentsOf: library.url(page), encoding: .utf8)
+            == "<!-- ernest: sidecar=\".Draft.md.ernest.json\" guide=\"AGENTS.md\" -->\n")
     let renamed = try library.rename(page, title: "Essay")
     #expect(try library.rename(renamed, to: page) == page)
     #expect(try library.markdown(page).isEmpty)
+}
+
+@Test func agentGuideIsManagedAndNeverAUserPage() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let library = try Library(root: root)
+    let guide = library.root.appendingPathComponent("AGENTS.md")
+
+    let page = try library.create(title: "AGENTS")
+    #expect(page == "AGENTS 2.md")
+    try library.syncAgentGuide()
+    let contents = try String(contentsOf: guide, encoding: .utf8)
+    #expect(contents.contains("canvasIDs"))
+    #expect(contents.contains(".assets/<hash>.<ext>"))
+    #expect(contents.contains(".search.sqlite"))
+    #expect(throws: LibraryError.invalidPage) { try library.url("AGENTS.md") }
+    #expect(throws: LibraryError.invalidPage) { try library.rename(page, to: "agents.MD") }
+    #expect(library.pages().map(\.id) == [page])
+    let index = try SearchIndex(at: library.root.appendingPathComponent(".search.sqlite"))
+    #expect(Set(index.rebuild(library).keys) == [page])
+
+    let child = try library.create(title: "AGENTS", parent: page)
+    #expect(child == "AGENTS 2/AGENTS.md")
+    #expect(library.pages().contains { $0.id == child })
+    try Data("Previous guide".utf8).write(to: guide)
+    try library.syncAgentGuide()
+    #expect(try String(contentsOf: guide, encoding: .utf8) == contents)
+}
+
+@Test func referencesStayOnDiskWithoutChangingEditorMarkdownOrRevisions() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let library = try Library(root: root)
+    let parent = try library.create(title: "Parent")
+    let child = try library.create(title: "Child", parent: parent)
+    let body = "<!-- My note -->\n\n- [ ] A task\n"
+    let page = try library.create(title: "Grandchild", parent: child, markdown: body)
+    let file = try library.url(page)
+    let footer = "<!-- ernest: sidecar=\".Grandchild.md.ernest.json\" guide=\"../../AGENTS.md\" -->\n"
+    #expect(try String(contentsOf: file, encoding: .utf8) == body + "\n\n" + footer)
+    let document = try library.read(page)
+    #expect(document["markdown"] as? String == body)
+    #expect(try library.indexDocument(page)["markdown"] as? String == body)
+    #expect(try library.markdown(page) == body)
+    #expect(library.portableMarkdown(body + "\n\n" + footer) == body)
+
+    let next = body + "\nFurther text"
+    let saved = try library.save(page, markdown: next, previous: body, sidecars: [:])
+    let revision = try #require(saved["revision"] as? String)
+    #expect(try library.read(page)["revision"] as? String == revision)
+    let canvas = UUID().uuidString
+    let canvasFooter = "<!-- ernest: sidecar=\".Grandchild.md.ernest.json\" "
+        + "canvases=\".Grandchild.md.canvas-\(canvas).json\" guide=\"../../AGENTS.md\" -->\n"
+    let withCanvas = try library.save(page, markdown: next, previous: nil,
+                                      sidecars: ["canvases": [canvas: ["nodes": []]]], expectedRevision: revision)
+    #expect(withCanvas["conflictCopy"] == nil)
+    #expect(try library.read(page)["revision"] as? String == withCanvas["revision"] as? String)
+    #expect(try String(contentsOf: file, encoding: .utf8) == next + "\n\n" + canvasFooter)
+    try library.checkTask(page, line: 2)
+    #expect(try String(contentsOf: file, encoding: .utf8)
+            == next.replacingOccurrences(of: "[ ]", with: "[x]") + "\n\n" + canvasFooter)
+}
+
+@Test func agentReferenceBackfillPreservesMarkdownRevisionsAndModificationDates() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let library = try Library(root: root)
+    let parent = try library.create(title: "Parent")
+    let child = try library.create(title: "Child", parent: parent)
+    let feedback = try library.feedback("A note", page: parent, version: "test")
+    let feedbackFile = try library.url("feedback/\(feedback).md")
+    let malformed = try library.url("Bad encoding.md")
+    let parentFile = try library.url(parent)
+    let childFile = try library.url(child)
+    let parentBody = "# Legacy\r\n\r\nLast line\r"
+    let childBody = "<!-- Keep me -->"
+    try Data(parentBody.utf8).write(to: parentFile)
+    try Data((childBody + "\n\n<!-- ernest: sidecar=\".Old.md.ernest.json\" guide=\"AGENTS.md\" -->\n").utf8)
+        .write(to: childFile)
+    let badBytes = Data([0xFF, 0xFE])
+    try badBytes.write(to: malformed)
+    let note = try Data(contentsOf: feedbackFile)
+    let timestamp = timespec(tv_sec: 1_600_000_000, tv_nsec: 123_456_789)
+    for file in [parentFile, childFile, feedbackFile, malformed] {
+        try #require(utimensat(AT_FDCWD, file.path, [timestamp, timestamp], 0) == 0)
+    }
+    let parentRevision = try library.read(parent)["revision"] as? String
+    let childRevision = try library.read(child)["revision"] as? String
+
+    try library.syncAgentGuide()
+    #expect(try library.markdown(parent) == parentBody)
+    #expect(try library.read(parent)["revision"] as? String == parentRevision)
+    #expect(try library.read(child)["revision"] as? String == childRevision)
+    #expect(try String(contentsOf: childFile, encoding: .utf8) == childBody
+            + "\n\n<!-- ernest: sidecar=\".Child.md.ernest.json\" guide=\"../AGENTS.md\" -->\n")
+    let parentWithReference = try Data(contentsOf: parentFile)
+    #expect(String(decoding: parentWithReference, as: UTF8.self).hasSuffix(
+        "<!-- ernest: sidecar=\".Parent.md.ernest.json\" guide=\"AGENTS.md\" -->\n"))
+    #expect(try Data(contentsOf: feedbackFile) == note)
+    #expect(try Data(contentsOf: malformed) == badBytes)
+    let guide = library.root.appendingPathComponent("AGENTS.md")
+    try #require(utimensat(AT_FDCWD, guide.path, [timestamp, timestamp], 0) == 0)
+    try library.syncAgentGuide()
+    #expect(try Data(contentsOf: parentFile) == parentWithReference)
+    for file in [parentFile, childFile, feedbackFile, malformed, guide] {
+        var after = stat()
+        try #require(stat(file.path, &after) == 0)
+        #expect(after.st_mtimespec.tv_sec == timestamp.tv_sec)
+        #expect(after.st_mtimespec.tv_nsec == timestamp.tv_nsec)
+    }
 }
 
 @Test func renameMovesCanvasFilesAfterAnExternalCaseOnlyRename() throws {
