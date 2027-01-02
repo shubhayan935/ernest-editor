@@ -81,6 +81,25 @@ public enum LibraryError: LocalizedError {
 public struct Library {
     public let root: URL
     private let fm = FileManager.default
+    private static let guideName = "AGENTS.md"
+    private static let agentGuide = """
+    # Ernest library
+
+    - Pages are standard Markdown (`.md`). Subpages of `Page.md` live in the neighboring `Page/` directory.
+    - Page metadata lives in `.<filename>.ernest.json` (e.g. `.Page.md.ernest.json`), if present.
+      It may contain `title`, `todo`, `comments`, `marks`, `outline`, `canvasIDs`, and `googleDoc`.
+    - Canvas data lives next to its page in `.<filename>.canvas-<uuid>.json`. Use the page's
+      `canvasIDs` to identify active canvases.
+    - Images live in `.assets/<hash>.<ext>` at the library root. Keep their relative Markdown image paths intact.
+    - Each page ends with an Ernest HTML comment linking to its sidecar, any canvases, and this guide.
+      Edit the Markdown above it and leave the comment at the end; Ernest keeps it up to date.
+
+    Prefer editing the Markdown over changing Ernest's JSON files. Do not edit `.search.sqlite`
+    or this `AGENTS.md`; Ernest manages both. The `feedback/` folder holds app feedback, not pages.
+
+    """
+    private static let agentReference = try! NSRegularExpression(
+        pattern: #"(?:(?:\r?\n){1,2}|\A)<!-- ernest: sidecar="[^"\r\n]*"(?: canvases="[^"\r\n]*")? guide="[^"\r\n]*" -->[ \t\r\n]*\z"#)
 
     public init(root: URL) throws {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -91,7 +110,7 @@ public struct Library {
 
     public func url(_ id: String) throws -> URL {
         let parts = id.split(separator: "/", omittingEmptySubsequences: false)
-        guard id.lowercased().hasSuffix(".md"), !id.contains("\0"), parts.allSatisfy({ part in
+        guard !isAgentGuide(id), id.lowercased().hasSuffix(".md"), !id.contains("\0"), parts.allSatisfy({ part in
             !part.isEmpty && !part.hasPrefix(".")
         }) else { throw LibraryError.invalidPage }
         let path = root.appendingPathComponent(id)
@@ -105,6 +124,84 @@ public struct Library {
             current.deleteLastPathComponent()
         }
         return path
+    }
+
+    private func isAgentGuide(_ id: String) -> Bool {
+        id.caseInsensitiveCompare(Self.guideName) == .orderedSame
+    }
+
+    private func pageID(_ file: URL) -> String {
+        String(file.path.dropFirst(root.path.count + 1))
+    }
+
+    private func usesAgentReference(_ id: String) -> Bool {
+        !isAgentGuide(id) && !id.hasPrefix("feedback/")
+    }
+
+    private func withoutAgentReference(_ markdown: String) -> String {
+        guard let match = Self.agentReference.firstMatch(in: markdown, range: NSRange(markdown.startIndex..., in: markdown)),
+              let range = Range(match.range, in: markdown) else { return markdown }
+        return String(markdown[..<range.lowerBound])
+    }
+
+    private func withAgentReference(_ markdown: String, for file: URL) -> String {
+        let id = pageID(file)
+        guard usesAgentReference(id) else { return markdown }
+        func escape(_ value: String) -> String {
+            value.replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "\"", with: "&quot;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+                .replacingOccurrences(of: "\r", with: "&#13;")
+                .replacingOccurrences(of: "\n", with: "&#10;")
+        }
+        let canvases = (metadata(file)["canvasIDs"] as? [String] ?? []).sorted()
+            .filter { UUID(uuidString: $0) != nil }
+            .map { canvasFile(file, $0) }
+            .filter { fm.fileExists(atPath: $0.path) }
+            .map { escape($0.lastPathComponent).replacingOccurrences(of: ",", with: "&#44;") }
+        let canvasReference = canvases.isEmpty ? "" : " canvases=\"\(canvases.joined(separator: ","))\""
+        let guide = String(repeating: "../", count: id.count { $0 == "/" }) + Self.guideName
+        let separator = markdown.isEmpty ? "" : markdown.hasSuffix("\r") ? "\r\n\r\n" : "\n\n"
+        return markdown + separator
+            + "<!-- ernest: sidecar=\"\(escape(sidecar(file).lastPathComponent))\"\(canvasReference) guide=\"\(guide)\" -->\n"
+    }
+
+    private func refreshAgentReference(at file: URL) throws {
+        guard usesAgentReference(pageID(file)) else { return }
+        let original = try Data(contentsOf: file)
+        guard let markdown = String(data: original, encoding: .utf8) else { return }
+        let updated = Data(withAgentReference(withoutAgentReference(markdown), for: file).utf8)
+        guard updated != original else { return }
+        var before = stat()
+        guard stat(file.path, &before) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let created = try file.resourceValues(forKeys: [.creationDateKey]).creationDate
+        try updated.write(to: file, options: .atomic)
+        if let created { try fm.setAttributes([.creationDate: created], ofItemAtPath: file.path) }
+        guard utimensat(AT_FDCWD, file.path, [before.st_atimespec, before.st_mtimespec], 0) == 0
+        else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    }
+
+    public func syncAgentGuide() throws {
+        let guide = root.appendingPathComponent(Self.guideName)
+        let contents = Data(Self.agentGuide.utf8)
+        var existing = fm.fileExists(atPath: guide.path) ? try Data(contentsOf: guide) : nil
+        if let data = existing,
+           !data.starts(with: "# Ernest library\n".utf8)
+            || fm.fileExists(atPath: sidecar(guide).path)
+            || fm.fileExists(atPath: guide.deletingPathExtension().path) {
+            try move(guide, to: availableFile(in: root, title: "AGENTS"))
+            existing = nil
+        }
+        if existing != contents {
+            try contents.write(to: guide, options: .atomic)
+        }
+        var failure: Error?
+        for page in pages() where usesAgentReference(page.id) {
+            do { try refreshAgentReference(at: url(page.id)) }
+            catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
     }
 
     private func sidecar(_ file: URL) -> URL {
@@ -152,10 +249,11 @@ public struct Library {
         else { return [] }
         return files.compactMap { item -> Page? in
             guard let file = item as? URL, file.pathExtension.lowercased() == "md",
+                  !isAgentGuide(pageID(file)),
                   let properties = try? file.resourceValues(forKeys: Set(keys)),
                   properties.isRegularFile == true else { return nil }
             let value = metadata(file)
-            return Page(id: String(file.path.dropFirst(root.path.count + 1)),
+            return Page(id: pageID(file),
                         title: displayTitle(file, metadata: value),
                         edited: properties.contentModificationDate ?? .distantPast,
                         created: properties.creationDate ?? .distantPast,
@@ -169,9 +267,11 @@ public struct Library {
         let directory = try parent.map { try url($0).deletingPathExtension() } ?? root
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = availableFile(in: directory, title: clean(title ?? "Untitled"))
-        let id = String(file.path.dropFirst(root.path.count + 1))
+        let id = pageID(file)
+        let markdown = usesAgentReference(id) ? withoutAgentReference(markdown) : markdown
         let imported = try sourceDirectory.map { try importImages(in: markdown, from: $0, page: id) } ?? markdown
-        try Data(prepareImages(in: imported, page: id).utf8).write(to: file, options: [.atomic])
+        let body = try prepareImages(in: imported, page: id)
+        try Data(withAgentReference(body, for: file).utf8).write(to: file, options: [.atomic])
         do { if let title { try setTitle(title, for: file) } }
         catch {
             try? fm.removeItem(at: file)
@@ -290,16 +390,22 @@ public struct Library {
     }
 
     public func markdown(_ id: String) throws -> String {
-        try String(contentsOf: url(id), encoding: .utf8)
+        try pageMarkdown(at: url(id))
     }
 
     public func portableMarkdown(_ markdown: String) -> String {
+        let markdown = withoutAgentReference(markdown)
         var result = markdown
         for match in ImageAsset.markdownReferences(in: markdown).reversed() {
             guard let image = try? image(named: match.name) else { continue }
             result.replaceSubrange(match.range, with: "data:\(image.type);base64,\(image.data.base64EncodedString())")
         }
         return result
+    }
+
+    private func pageMarkdown(at file: URL) throws -> String {
+        let markdown = try String(contentsOf: file, encoding: .utf8)
+        return usesAgentReference(pageID(file)) ? withoutAgentReference(markdown) : markdown
     }
 
     private func document(at file: URL) throws -> [String: Any] {
@@ -309,7 +415,7 @@ public struct Library {
             if let bytes = try? Data(contentsOf: canvasFile(file, key)),
                let data = try? JSONSerialization.jsonObject(with: bytes) { canvases[key] = data }
         }
-        result["markdown"] = try String(contentsOf: file, encoding: .utf8)
+        result["markdown"] = try pageMarkdown(at: file)
         result["canvases"] = canvases
         return result
     }
@@ -341,6 +447,7 @@ public struct Library {
     public func save(_ id: String, markdown: String, previous: String?, sidecars: [String: Any],
                      expectedRevision: String? = nil) throws -> [String: Any] {
         let file = try url(id)
+        let markdown = usesAgentReference(id) ? withoutAgentReference(markdown) : markdown
         let disk: [String: Any]
         do {
             disk = try document(at: file)
@@ -367,7 +474,8 @@ public struct Library {
                 try write(disk, markdown: onDisk ?? "", metadata: backup, to: copy, writeBody: true)
                 conflictCopy = String(copy.path.dropFirst(root.path.count + 1))
             }
-        } else if let previous, previous != onDisk, markdown != onDisk { throw LibraryError.conflict }
+        } else if let previous, (usesAgentReference(id) ? withoutAgentReference(previous) : previous) != onDisk,
+                  markdown != onDisk { throw LibraryError.conflict }
         let prepared = try prepareImages(in: markdown, page: id)
         let saved = try write(compactHistory(sidecars, page: id), markdown: prepared, metadata: disk,
                               to: file, writeBody: prepared != onDisk)
@@ -400,7 +508,11 @@ public struct Library {
         if !NSDictionary(dictionary: value).isEqual(to: original) || !fm.fileExists(atPath: sidecar(file).path) {
             try saveMetadata(value, file)
         }
-        if writeBody { try Data(markdown.utf8).write(to: file, options: .atomic) }
+        if writeBody {
+            try Data(withAgentReference(markdown, for: file).utf8).write(to: file, options: .atomic)
+        } else {
+            try refreshAgentReference(at: file)
+        }
         value["markdown"] = markdown
         value["canvases"] = savedCanvases
         return value
@@ -443,19 +555,22 @@ public struct Library {
 
     public func checkTask(_ id: String, line: Int) throws {
         let file = try url(id)
-        var lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
+        var lines = try pageMarkdown(at: file).components(separatedBy: "\n")
         guard lines.indices.contains(line),
               let range = lines[line].range(of: #"^\s*[-+*] \[ \]"#, options: .regularExpression),
               let checkbox = lines[line].range(of: "[ ]", range: range) else { return }
         lines[line].replaceSubrange(checkbox, with: "[x]")
-        try Data(lines.joined(separator: "\n").utf8).write(to: file, options: .atomic)
+        try Data(withAgentReference(lines.joined(separator: "\n"), for: file).utf8).write(to: file, options: .atomic)
     }
 
     public func rename(_ id: String, title: String) throws -> String {
         let file = try url(id)
         guard fm.fileExists(atPath: file.path) else { throw LibraryError.invalidPage }
         let current = displayTitle(file, metadata: metadata(file))
-        if current == title { return id }
+        if current == title {
+            try refreshAgentReference(at: file)
+            return id
+        }
         let safe = clean(title)
         let sameLocation = file.deletingPathExtension().lastPathComponent == safe || clean(current) == safe
         let target = sameLocation ? file : availableFile(in: file.deletingLastPathComponent(), title: safe)
@@ -477,9 +592,13 @@ public struct Library {
         let changedTitle = title.map { $0 != displayTitle(file, metadata: metadata(file)) } ?? false
         if file != target { try move(file, to: target) }
         do {
+            try refreshAgentReference(at: target)
             if let title { try setTitle(title, for: target, pendingGoogleTitle: changedTitle) }
         } catch {
-            if file != target { try? move(target, to: file) }
+            if file != target {
+                try? move(target, to: file)
+                try? refreshAgentReference(at: file)
+            }
             throw error
         }
         return String(target.path.dropFirst(root.path.count + 1))
@@ -547,7 +666,8 @@ public struct Library {
     private func availableFile(in directory: URL, title: String) -> URL {
         var file = directory.appendingPathComponent(title + ".md")
         var index = 2
-        while fm.fileExists(atPath: file.path) || fm.fileExists(atPath: file.deletingPathExtension().path) {
+        while isAgentGuide(pageID(file)) || fm.fileExists(atPath: file.path)
+            || fm.fileExists(atPath: file.deletingPathExtension().path) {
             file = directory.appendingPathComponent("\(title) \(index).md")
             index += 1
         }

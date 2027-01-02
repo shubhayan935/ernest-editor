@@ -63,6 +63,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
             let root = ProcessInfo.processInfo.environment["ERNEST_LIBRARY"].map { URL(fileURLWithPath: $0, isDirectory: true) }
                 ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("ernest", isDirectory: true)
             library = try Library(root: root)
+            do { try library.syncAgentGuide() }
+            catch { NSLog("Could not update Ernest's agent guide and page references: %@", error.localizedDescription) }
             index = try SearchIndex(at: library.root.appendingPathComponent(".search.sqlite"))
             indexedAt = index.rebuild(library)
             if library.pages().allSatisfy({ $0.id.hasPrefix("feedback/") }) {

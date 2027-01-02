@@ -169,6 +169,7 @@ private func fixture(_ id: String) throws -> [String: Any] {
     #expect(Set(library.pages().map(\.id)) == ["Launch plan.md", "Launch plan/Details.md", "Launch plan/Details/Appendix.md",
                                                 "Launch plan/Research notes.md"])
     let overview = try String(contentsOf: library.url(page), encoding: .utf8)
+    #expect(overview.hasSuffix("<!-- ernest: sidecar=\".Launch plan.md.ernest.json\" guide=\"AGENTS.md\" -->\n"))
     #expect(overview.contains("[the research doc](ernest://page/Launch%20plan/Research%20notes.md)"))
     #expect(overview.contains("[details](ernest://page/Launch%20plan/Details.md)"))
     let image = try #require(DocBlocks.parse(overview).compactMap { block -> String? in
@@ -179,6 +180,7 @@ private func fixture(_ id: String) throws -> [String: Any] {
     #expect(image.hasPrefix(".assets/"))
     #expect(try library.localImage(image)?.data == png)
     let research = try String(contentsOf: library.url("Launch plan/Research notes.md"), encoding: .utf8)
+    #expect(research.hasSuffix("<!-- ernest: sidecar=\".Research notes.md.ernest.json\" guide=\"../AGENTS.md\" -->\n"))
     #expect(research.contains("[the plan](ernest://page/Launch%20plan.md)"))
     await #expect(throws: GoogleDocsError.notADocument) {
         try await GoogleDocsImport.fetch("https://example.com", document: { _ in Data() }, image: { _ in (Data(), nil) })

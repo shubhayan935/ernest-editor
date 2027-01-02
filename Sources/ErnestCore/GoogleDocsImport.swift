@@ -52,7 +52,7 @@ public enum GoogleDocsImport {
                 if let image = bundle.images[url] { images[url] = try library.storeImage(image, for: page) }
             }
             let markdown = markdown(tab, images: images) { pages[key($0, $1)] }
-            try Data(markdown.utf8).write(to: try library.url(page), options: [.atomic])
+            try library.save(page, markdown: markdown, previous: nil, sidecars: [:])
             try library.setGoogleLink(page, GoogleLink(document: doc.id, tab: tab.id, revision: doc.revision,
                                                       synced: tab.signature, syncedTitle: tab.title))
         }
