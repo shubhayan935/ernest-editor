@@ -62,6 +62,19 @@ test('empty aligned text blocks and aligned text inside lists, tasks, quotes, an
   }
 })
 
+test('headings with hard breaks reopen as one heading with the original alignment', () => {
+  const editor = createEditor({ type: 'doc', content: [{
+    type: 'heading', attrs: { level: 2, textAlign: 'center' }, content: [
+      { type: 'text', text: 'First line', marks: [{ type: 'bold' }] },
+      { type: 'hardBreak' },
+      { type: 'text', text: 'Second line' },
+      { type: 'hardBreak' },
+    ],
+  }] })
+  assert.equal(roundTrip(editor), '## **First line**<br>Second line<br><!-- ernest:align center -->')
+  editor.destroy()
+})
+
 test('image Markdown preserves widths, alignment, and asset paths without changing standard images', async () => {
   const dataURL = 'data:image/png;base64,abc123=='
   const name = 'f'.repeat(64) + '.png'

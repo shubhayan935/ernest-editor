@@ -53,12 +53,14 @@ const AlignedParagraph = Paragraph.extend({
 const AlignedHeading = Heading.extend({
   parseMarkdown(token, h) {
     const { tokens, textAlign } = takeTextAlignment(token.tokens)
-    return withTextAlignment(Heading.config.parseMarkdown.call(this, { ...token, tokens }, h), textAlign)
+    const inline = tokens.map(child => child.type === 'html' && /^<br\s*\/?>$/i.test(child.raw)
+      ? { ...child, type: 'br' } : child)
+    return withTextAlignment(Heading.config.parseMarkdown.call(this, { ...token, tokens: inline }, h), textAlign)
   },
   renderMarkdown(node, h) {
     const suffix = textAlignSuffix(node)
-    return suffix ? Heading.config.renderMarkdown({ ...node, content: node.content ?? [] }, h) + suffix
-      : Heading.config.renderMarkdown(node, h)
+    const markdown = Heading.config.renderMarkdown(suffix ? { ...node, content: node.content ?? [] } : node, h)
+    return markdown.replaceAll('  \n', '<br>') + suffix
   },
 })
 
