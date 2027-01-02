@@ -96,6 +96,10 @@ public enum DocBlocks {
 
     // MARK: Markdown
 
+    static var alignmentMetadata: Regex<Substring> {
+        #/<!-- ernest:(?:align (?:left|center|right|justify)|image (?:left|center|right|justify) (?:auto|[1-9][0-9]*)) -->/#
+    }
+
     public static func parse(_ markdown: String, link: (String) -> String? = normalizeLink) -> [DocBlock] {
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         return parse(lines[...], link: link)
@@ -476,6 +480,10 @@ public enum DocBlocks {
             }
             if ch == "<", let close = c[i..<to].firstIndex(of: ">") {
                 let tag = String(c[(i + 1)..<close])
+                if tag.hasPrefix("!-- ernest:"), String(c[i...close]).wholeMatch(of: alignmentMetadata) != nil {
+                    i = close + 1
+                    continue
+                }
                 if tag.hasPrefix("http://") || tag.hasPrefix("https://") || tag.hasPrefix("mailto:") {
                     emit()
                     var span = style

@@ -2,6 +2,18 @@ import Foundation
 import Testing
 @testable import ErnestCore
 
+@Test func docsDoesNotExportEditorAlignmentMetadataAsText() {
+    let plain = "# Title\n\nParagraph\n\n![Chart](https://example.com/chart.png)"
+    let aligned = """
+    # Title<!-- ernest:align center -->
+
+    Paragraph<!-- ernest:align right -->
+
+    ![Chart](https://example.com/chart.png)<!-- ernest:image justify 320 -->
+    """
+    #expect(DocBlocks.parse(aligned) == DocBlocks.parse(plain))
+}
+
 private let sample = """
 # Plan
 

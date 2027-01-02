@@ -66,7 +66,8 @@ public final class SearchIndex {
         }
         add("page", page.title, "")
         for line in markdown.split(separator: "\n") {
-            let text = searchableText(String(line))
+            let source = String(line)
+            let text = searchableText(source.contains("<!-- ernest:") ? source.replacing(DocBlocks.alignmentMetadata, with: "") : source)
             if let marker = text.range(of: #"^[-+*] \[[ xX]\] "#, options: .regularExpression) {
                 add("todo", page.title, String(text[marker.upperBound...]), state: text.contains("[ ]") ? "open" : "done")
             } else if text.hasPrefix("#") {

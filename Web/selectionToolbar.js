@@ -1,5 +1,6 @@
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { liftTarget } from '@tiptap/pm/transform'
+import { isImageSelection } from './alignment.js'
 import { blockCommands, blocks } from './commands.js'
 
 export const blockStyles = blocks
@@ -11,6 +12,9 @@ const isListItem = node => ['listItem', 'taskItem'].includes(node.type.name)
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
 export const isMathBlockSelection = selection => selection instanceof NodeSelection && selection.node.type.name === 'mathBlock'
+const isToolbarNodeSelection = selection => isMathBlockSelection(selection) || isImageSelection(selection)
+export const hasSelectionToolbar = selection => isToolbarNodeSelection(selection) ||
+  (selection instanceof TextSelection && !selection.empty)
 
 export function selectedTextCounts({ doc, selection }) {
   if (!(selection instanceof TextSelection) || selection.empty || selection.to > doc.content.size) return null
@@ -174,16 +178,19 @@ export function convertBlockStyle(editor, id, { focus = true, scroller } = {}) {
 
 export function observeSelectionToolbar(editorView, toolbar, layout) {
   const viewport = toolbar.ownerDocument.defaultView
+  const imageFrame = selection => isImageSelection(selection)
+    ? editorView.nodeDOM(selection.from)?.querySelector('.local-image-frame')
+    : null
   const position = () => {
     const { doc, selection } = editorView.state
     const math = isMathBlockSelection(selection)
-    if (editorView.isDestroyed || (!math && (!(selection instanceof TextSelection) || selection.empty)) ||
+    if (editorView.isDestroyed || !hasSelectionToolbar(selection) ||
         selection.from < 0 || selection.to > doc.content.size) {
       toolbar.style.visibility = 'hidden'
       return
     }
     const { from, to } = selection
-    const bounds = math ? editorView.nodeDOM(from)?.getBoundingClientRect() : null
+    const bounds = math ? editorView.nodeDOM(from)?.getBoundingClientRect() : imageFrame(selection)?.getBoundingClientRect()
     const scrollBounds = layout[0]?.getBoundingClientRect?.()
     if (bounds && scrollBounds && (bounds.bottom <= scrollBounds.top || bounds.top >= scrollBounds.bottom)) {
       toolbar.style.visibility = 'hidden'
@@ -208,12 +215,14 @@ export function observeSelectionToolbar(editorView, toolbar, layout) {
   const observer = new viewport.ResizeObserver(position)
   layout.forEach(element => observer.observe(element))
   observer.observe(toolbar)
-  const followMath = () => { if (isMathBlockSelection(editorView.state.selection)) position() }
-  layout[0]?.addEventListener?.('scroll', followMath)
+  const frame = imageFrame(editorView.state.selection)
+  if (frame) observer.observe(frame)
+  const followNode = () => { if (isToolbarNodeSelection(editorView.state.selection)) position() }
+  layout[0]?.addEventListener?.('scroll', followNode)
   viewport.addEventListener('resize', position)
   return () => {
     observer.disconnect()
-    layout[0]?.removeEventListener?.('scroll', followMath)
+    layout[0]?.removeEventListener?.('scroll', followNode)
     viewport.removeEventListener('resize', position)
   }
 }

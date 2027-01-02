@@ -92,3 +92,18 @@ import Testing
     #expect(try Data(contentsOf: db).count < 100_000)
     #expect(try Data(contentsOf: file).count > 1_000_000)
 }
+
+@Test func searchOmitsEditorAlignmentMetadata() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = try Library(root: root)
+    let id = try library.create(title: "Search Test")
+    let markdown = """
+    # Needle title<!-- ernest:align right -->
+    ![Needle caption](https://example.com/chart.png)<!-- ernest:image center 200 -->
+    """
+    try Data(markdown.utf8).write(to: try library.url(id))
+    let index = try SearchIndex(at: root.appendingPathComponent(".search.sqlite"))
+    index.rebuild(library)
+    #expect(Set(index.search("needle", hint: nil).map(\.passage)) == ["Needle title", "Needle caption"])
+}
