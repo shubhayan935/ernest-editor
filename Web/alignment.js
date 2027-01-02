@@ -7,9 +7,9 @@ export const isImageSelection = selection => selection instanceof NodeSelection 
 
 function eachTextBlock({ doc, selection }, apply) {
   if (!(selection instanceof TextSelection)) return
-  doc.nodesBetween(selection.from, selection.to, (node, pos) => {
+  doc.nodesBetween(selection.from, selection.to, (node, pos, parent) => {
     if (node.type.name === 'paragraph' || node.type.name === 'heading') {
-      apply(node, pos)
+      apply(node, pos, parent)
       return false
     }
   })
@@ -17,7 +17,7 @@ function eachTextBlock({ doc, selection }, apply) {
 
 export function selectedTextAlignments(state) {
   const values = new Set()
-  eachTextBlock(state, node => values.add(node.attrs.textAlign))
+  eachTextBlock(state, (node, _, parent) => values.add(node.attrs.textAlign ?? parent.attrs.align ?? 'left'))
   return values
 }
 
@@ -29,9 +29,9 @@ export const TextAlign = Extension.create({
       types: ['paragraph', 'heading'],
       attributes: {
         textAlign: {
-          default: 'left',
-          parseHTML: element => validAlignment(element.style.textAlign) ? element.style.textAlign : 'left',
-          renderHTML: ({ textAlign }) => validAlignment(textAlign) && textAlign !== 'left' ? { style: 'text-align: ' + textAlign } : {},
+          default: null,
+          parseHTML: element => validAlignment(element.style.textAlign) ? element.style.textAlign : null,
+          renderHTML: ({ textAlign }) => validAlignment(textAlign) ? { style: 'text-align: ' + textAlign } : {},
         },
       },
     }]
@@ -53,7 +53,7 @@ export const TextAlign = Extension.create({
 })
 
 export function textAlignSuffix({ attrs }) {
-  return attrs?.textAlign !== 'left' && validAlignment(attrs?.textAlign)
+  return validAlignment(attrs?.textAlign)
     ? '<!-- ernest:align ' + attrs.textAlign + ' -->'
     : ''
 }

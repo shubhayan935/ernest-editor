@@ -29,7 +29,7 @@ function roundTrip(editor, expected = editor.state.doc) {
 
 test('paragraphs and headings round-trip all four alignments with Markdown inline content', () => {
   const blocks = alignments.flatMap(textAlign => ['paragraph', 'heading'].map(type => ({
-    type, attrs: { textAlign, ...(type === 'heading' ? { level: 2 } : {}) },
+    type, attrs: { textAlign: textAlign === 'left' ? null : textAlign, ...(type === 'heading' ? { level: 2 } : {}) },
     content: [{ type: 'text', text: type, marks: [{ type: 'italic' }] }, { type: 'text', text: ' aligned' }],
   })))
   const editor = createEditor({ type: 'doc', content: blocks })
@@ -90,7 +90,7 @@ test('image Markdown preserves widths, alignment, and asset paths without changi
 
 test('malformed and unattached metadata do not alter block attributes', () => {
   const editor = createEditor('One<!-- ernest:align diagonal -->\n\n![Two](two.png)<!-- ernest:image right 0 -->\n\nThree')
-  assert.equal(editor.state.doc.firstChild.attrs.textAlign, 'left')
+  assert.equal(editor.state.doc.firstChild.attrs.textAlign, null)
   const image = editor.state.doc.child(1)
   assert.equal(image.type.name, 'image')
   assert.equal(image.attrs.width, null)
@@ -117,7 +117,7 @@ test('text alignment updates only participating blocks, works at a caret, and re
   editor.commands.setTextSelection({ from: 2, to: doc.firstChild.nodeSize + 3 })
   assert.deepEqual([...selectedTextAlignments(editor.state)], ['left'])
   assert.equal(editor.commands.setTextAlign('center'), true)
-  assert.deepEqual(editor.state.doc.content.content.map(node => node.attrs.textAlign), ['center', 'center', 'left', undefined])
+  assert.deepEqual(editor.state.doc.content.content.map(node => node.attrs.textAlign), ['center', 'center', null, undefined])
   assert.equal(editor.commands.setTextAlign('diagonal'), false)
   editor.commands.setTextSelection(doc.firstChild.nodeSize + 1)
   assert.equal(editor.commands.setTextAlign('right'), true)
@@ -125,6 +125,26 @@ test('text alignment updates only participating blocks, works at a caret, and re
   editor.commands.setTextSelection(doc.content.size - 1)
   assert.equal(editor.commands.setTextAlign('justify'), false)
   assert.equal(editor.commands.setImageWidth(100), false)
+  editor.destroy()
+})
+
+test('explicit Align Left overrides a column alignment without changing the column default', () => {
+  const editor = createEditor('| Header |\n| ---: |\n| Text |\n| Inherited |')
+  const { doc } = editor.state
+  doc.descendants((node, pos) => {
+    if (node.type.name === 'paragraph' && node.textContent === 'Text') editor.commands.setTextSelection(pos + 1)
+  })
+  assert.deepEqual([...selectedTextAlignments(editor.state)], ['right'])
+  assert.equal(editor.commands.setTextAlign('left'), true)
+  assert.deepEqual([...selectedTextAlignments(editor.state)], ['left'])
+  const table = editor.state.doc.firstChild
+  const edited = table.child(1).firstChild
+  const inherited = table.lastChild.firstChild
+  const serializer = DOMSerializer.fromSchema(editor.schema)
+  assert.equal(edited.attrs.align, 'right')
+  assert.equal(serializer.nodes.paragraph(edited.firstChild)[1].style, 'text-align: left')
+  assert.equal(serializer.nodes.paragraph(inherited.firstChild)[1].style, undefined)
+  assert.match(roundTrip(editor), /Text<!-- ernest:align left -->/)
   editor.destroy()
 })
 
