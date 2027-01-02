@@ -14,7 +14,7 @@ import { Dropdown } from './DropdownField'
 import { handleHistoryKey } from './historyKeys'
 import { editorCommentThread, handleEditorLinkClick, handleEditorLinkDOMClick, handleInlineMathLinkClick, observeEditorLinkHover } from './editorLinks'
 import { externalizeInlineImages, replaceInlineImages } from './imageAssets'
-import { noteKey, pasteSingleLineNote, singleLineNote } from './noteKeys'
+import { noteKey, pasteSingleLineNote, pasteSingleLineText, singleLineNote } from './noteKeys'
 import { findTextMatches, isPageFindOpen, pageFindKey, pageFindOverlay, restoreFindFocus } from './pageFind'
 import { createPageHistory } from './pageHistory'
 import { compactHistory, isTypingChange, recordEdit, takeEditTiming } from './saveHistory'
@@ -1571,11 +1571,15 @@ function App() {
                   : <button data-tooltip={item.name} onClick={() => open(item.id).catch(() => {})}>{item.name}</button>}
               </span>)}
             </nav>}
-            <input ref={titleInput} className="page-title" aria-label="Page title" placeholder="Untitled"
-              value={title} disabled={!active} onChange={event => setTitle(event.target.value)}
-              onBlur={() => { state.current.titleDraftUndone = false; rename().catch(() => {}) }}
-              onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); editor?.commands.focus('start') } }}
-            />
+            <div className="page-title-field">
+              <span aria-hidden="true">{(title || 'Untitled') + '\u200b'}</span>
+              <textarea ref={titleInput} className="page-title" rows={1} aria-label="Page title" placeholder="Untitled"
+                value={title} disabled={!active} onChange={event => setTitle(singleLineNote(event.target.value))}
+                onPaste={event => pasteSingleLineText(event, text => document.execCommand('insertText', false, text))}
+                onBlur={() => { state.current.titleDraftUndone = false; rename().catch(() => {}) }}
+                onKeyDown={event => noteKey(event, () => { event.currentTarget.blur(); editor?.commands.focus('start') }, { singleLine: true })}
+              />
+            </div>
             <EditorContent editor={editor} className="writing" ref={writing}
               onClickCapture={event => handleInlineMathLinkClick(event, followLink)} />
           </article>

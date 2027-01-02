@@ -11,6 +11,12 @@ export function singleLineNote(text) {
   return text.replace(/\r\n|[\r\n\u2028\u2029]/g, ' ')
 }
 
+export function pasteSingleLineText(event, insertText) {
+  const pasted = event.clipboardData.getData('text/plain')
+  const text = singleLineNote(pasted)
+  if (text !== pasted && insertText(text)) event.preventDefault()
+}
+
 export function pasteSingleLineNote(event, value, replace) {
   const pasted = event.clipboardData.getData('text/plain')
   const text = singleLineNote(pasted)

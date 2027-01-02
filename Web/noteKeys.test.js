@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { noteKey, pasteSingleLineNote, singleLineNote } from './noteKeys.js'
+import { noteKey, pasteSingleLineNote, pasteSingleLineText, singleLineNote } from './noteKeys.js'
 
 function press(overrides = {}, options) {
   let commits = 0
@@ -37,6 +37,24 @@ test('Enter and Shift+Enter both submit single-line notes without interrupting I
 
 test('single-line notes replace pasted line breaks with spaces', () => {
   assert.equal(singleLineNote('first\r\nsecond\nthird\rfourth\u2028fifth\u2029last'), 'first second third fourth fifth last')
+})
+
+test('single-line title paste inserts normalized text without overriding ordinary or failed paste', () => {
+  for (const [pasted, inserted, succeeds, prevented] of [
+    ['short title', [], true, false],
+    ['', [], true, false],
+    ['first\r\nsecond\nthird', ['first second third'], true, true],
+    ['first\nsecond', ['first second'], false, false],
+  ]) {
+    const inserts = []
+    const event = {
+      clipboardData: { getData: type => type === 'text/plain' ? pasted : '' },
+      preventDefault() { this.defaultPrevented = true },
+    }
+    pasteSingleLineText(event, text => { inserts.push(text); return succeeds })
+    assert.deepEqual(inserts, inserted)
+    assert.equal(!!event.defaultPrevented, prevented)
+  }
 })
 
 test('multiline comment paste replaces the selection and places the caret after the insertion', () => {
