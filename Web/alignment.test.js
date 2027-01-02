@@ -98,6 +98,19 @@ test('malformed and unattached metadata do not alter block attributes', () => {
   editor.destroy()
 })
 
+test('images after text in bullet, numbered, and task items remain separate blocks', () => {
+  for (const [type, item] of [['bulletList', 'listItem'], ['orderedList', 'listItem'], ['taskList', 'taskItem']]) {
+    const editor = createEditor({ type: 'doc', content: [{
+      type, content: [{ type: item, content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'A chart' }] },
+        { type: 'image', attrs: { src: 'chart.png', alt: 'Chart', width: 120, align: 'right' } },
+      ] }],
+    }] })
+    roundTrip(editor)
+    editor.destroy()
+  }
+})
+
 test('text alignment updates only participating blocks, works at a caret, and rejects invalid commands', () => {
   const editor = createEditor('First\n\n## Second\n\nThird\n\n```\nCode\n```')
   const { doc } = editor.state

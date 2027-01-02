@@ -25,6 +25,16 @@ function withTextAlignment(node, textAlign) {
   return textAlign ? { ...node, attrs: { ...node.attrs, textAlign } } : node
 }
 
+function separateListImages(h) {
+  return {
+    ...h,
+    renderChild: (child, index) => {
+      const markdown = h.renderChild(child, index)
+      return child.type === 'image' ? '\n' + markdown : markdown
+    },
+  }
+}
+
 const AlignedParagraph = Paragraph.extend({
   parseMarkdown(token, h) {
     const imageAttributes = imageMarkdownAttributes(token.tokens)
@@ -63,6 +73,7 @@ const AlignedListItem = ListItem.extend({
       tokens: token.tokens.map(child => child.type === 'text' ? { ...child, type: 'paragraph' } : child),
     }, h)
   },
+  renderMarkdown: (node, h, ctx) => ListItem.config.renderMarkdown(node, separateListImages(h), ctx),
 })
 
 export const AlignedTaskItem = TaskItem.extend({
@@ -76,6 +87,7 @@ export const AlignedTaskItem = TaskItem.extend({
     }
     return item
   },
+  renderMarkdown: (node, h) => TaskItem.config.renderMarkdown(node, separateListImages(h)),
 })
 
 function mapTableMath(content, replace) {
